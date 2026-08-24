@@ -600,14 +600,20 @@ app.get("/api/admin/materials", authenticateAdmin, (req, res) => {
 
   let list = db.materials;
   if (batchId && typeof batchId === "string" && batchId !== "ALL") {
-    list = list.filter((m) => m.batchId === batchId || m.batchId === "ALL");
+    const targetBatch = db.batches.find((b) => b.id === batchId || b.name === batchId || b.code === batchId);
+    list = list.filter(
+      (m) =>
+        m.batchId === batchId ||
+        m.batchId === "ALL" ||
+        (targetBatch && (m.batchId === targetBatch.id || m.batchId === targetBatch.name || m.batchId === targetBatch.code))
+    );
   }
 
   const enriched = list.map((m) => {
-    const batch = db.batches.find((b) => b.id === m.batchId);
+    const batch = db.batches.find((b) => b.id === m.batchId || b.name === m.batchId || b.code === m.batchId);
     return {
       ...m,
-      batchName: m.batchId === "ALL" ? "All Batches" : batch ? batch.name : "Unassigned Batch",
+      batchName: m.batchId === "ALL" || !m.batchId ? "All Batches" : batch ? batch.name : m.batchName || "Unassigned Batch",
     };
   });
 
@@ -629,12 +635,29 @@ app.post("/api/admin/materials", authenticateAdmin, (req, res) => {
   const db = readDb();
   if (!db.materials) db.materials = [];
 
-  const targetBatchId = batchId || "ALL";
+  const rawBatchId = batchId ? String(batchId).trim() : "ALL";
+  let targetBatchId = "ALL";
   let targetBatchName = "All Batches";
-  if (targetBatchId !== "ALL") {
-    const found = db.batches.find((b) => b.id === targetBatchId);
-    if (found) targetBatchName = found.name;
+
+  if (rawBatchId && rawBatchId.toUpperCase() !== "ALL") {
+    const found = db.batches.find(
+      (b) => b.id === rawBatchId || b.name.toLowerCase() === rawBatchId.toLowerCase() || b.code.toLowerCase() === rawBatchId.toLowerCase()
+    );
+    if (found) {
+      targetBatchId = found.id;
+      targetBatchName = found.name;
+    } else {
+      targetBatchId = rawBatchId;
+    }
   }
+
+  const cleanFileName = fileName || (fileType === "pdf" ? "Document.pdf" : "Material_Image.png");
+  const inferredFileType: "pdf" | "image" | "document" =
+    fileType === "pdf" || cleanFileName.toLowerCase().endsWith(".pdf") || String(fileUrl).startsWith("data:application/pdf")
+      ? "pdf"
+      : fileType === "image" || cleanFileName.toLowerCase().match(/\.(png|jpg|jpeg|webp|svg|gif)$/i) || String(fileUrl).startsWith("data:image/")
+      ? "image"
+      : "document";
 
   const newMaterial = {
     id: "mat_" + Date.now() + "_" + crypto.randomBytes(3).toString("hex"),
@@ -643,8 +666,8 @@ app.post("/api/admin/materials", authenticateAdmin, (req, res) => {
     batchId: targetBatchId,
     batchName: targetBatchName,
     category: category || "Notes",
-    fileType: (fileType === "pdf" || fileType === "image" || fileType === "document" ? fileType : "document") as "pdf" | "image" | "document",
-    fileName: fileName || (fileType === "pdf" ? "Document.pdf" : "Material_Image.png"),
+    fileType: inferredFileType,
+    fileName: cleanFileName,
     fileSize: fileSize || "Unknown size",
     fileUrl: String(fileUrl),
     uploadedBy: session.name || "Administrator",
@@ -1700,16 +1723,40 @@ app.get("/api/student/materials", authenticateStudent, (req, res) => {
   const db = readDb();
   if (!db.materials) db.materials = [];
 
-  const studentBatchId = session.batchId;
+  const freshStudent = db.students.find((s) => s.id === session.id);
+  const studentBatchId = freshStudent ? freshStudent.batchId : session.batchId;
   const studentBatch = db.batches.find((b) => b.id === studentBatchId);
   const studentBatchName = studentBatch ? studentBatch.name : "My Batch";
 
   const materials = db.materials
-    .filter((m) => m.batchId === studentBatchId || m.batchId === "ALL")
-    .map((m) => ({
-      ...m,
-      batchName: m.batchId === "ALL" ? "All Batches" : studentBatchName,
-    }))
+    .filter((m) => {
+      if (!m.batchId || m.batchId === "ALL" || m.batchId.toUpperCase() === "ALL" || m.batchId === "universal") {
+        return true;
+      }
+      if (m.batchId === studentBatchId) return true;
+      if (
+        studentBatch &&
+        (m.batchId === studentBatch.name ||
+          m.batchId === studentBatch.code ||
+          m.batchId.toLowerCase() === studentBatch.name.toLowerCase() ||
+          (studentBatch.code && m.batchId.toLowerCase() === studentBatch.code.toLowerCase()))
+      ) {
+        return true;
+      }
+      return false;
+    })
+    .map((m) => {
+      const assignedBatch = db.batches.find((b) => b.id === m.batchId || b.name === m.batchId || b.code === m.batchId);
+      return {
+        ...m,
+        batchName:
+          !m.batchId || m.batchId === "ALL" || m.batchId.toUpperCase() === "ALL"
+            ? "All Batches"
+            : assignedBatch
+            ? assignedBatch.name
+            : m.batchName || studentBatchName,
+      };
+    })
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   res.json(materials);
