@@ -69,6 +69,7 @@ interface DatabaseSchema {
       correctAnswer: string;
       solution?: string;
       imageUrl?: string;
+      isBonus?: boolean;
     }>;
     status: "draft" | "published" | "archived";
     enableLeaderboard: boolean;
@@ -129,7 +130,22 @@ interface DatabaseSchema {
       isAttempted: boolean;
       marksAwarded: number;
       solution?: string;
+      isBonus?: boolean;
     }>;
+  }>;
+  materials?: Array<{
+    id: string;
+    title: string;
+    description?: string;
+    batchId: string;
+    batchName?: string;
+    category?: string;
+    fileType: "pdf" | "image" | "document";
+    fileName: string;
+    fileSize?: string;
+    fileUrl: string;
+    uploadedBy?: string;
+    createdAt: string;
   }>;
 }
 
@@ -146,6 +162,7 @@ function getInitialDatabase(): DatabaseSchema {
     tests: [],
     attempts: [],
     results: [],
+    materials: [],
   };
 }
 
@@ -157,7 +174,9 @@ function readDb(): DatabaseSchema {
       return initial;
     }
     const data = fs.readFileSync(DB_FILE, "utf8");
-    return JSON.parse(data);
+    const parsed = JSON.parse(data);
+    if (!parsed.materials) parsed.materials = [];
+    return parsed;
   } catch (err) {
     console.error("Error reading database file, resetting to initial:", err);
     const initial = getInitialDatabase();
@@ -168,6 +187,7 @@ function readDb(): DatabaseSchema {
 
 function writeDb(db: DatabaseSchema): void {
   try {
+    if (!db.materials) db.materials = [];
     fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), "utf8");
     // Asynchronously push to Firebase Firestore in the background
     syncToFirestore({
@@ -175,6 +195,7 @@ function writeDb(db: DatabaseSchema): void {
       students: db.students,
       tests: db.tests,
       results: db.results,
+      materials: db.materials,
       attempts: db.attempts,
     }).catch((err) => {
       console.warn("[Firebase Cloud] Background sync notice:", err?.message || err);
@@ -565,6 +586,94 @@ app.delete("/api/admin/students/:id", authenticateAdmin, (req, res) => {
   writeDb(db);
   deleteFromFirestore("cbt_students", id).catch(() => {});
   res.json({ success: true, message: `Student ${student.name} deleted successfully` });
+});
+
+// ==========================================
+// STUDY MATERIAL & DOCUMENT MANAGEMENT (PDF / IMAGE)
+// ==========================================
+
+// Get all study materials (Admin)
+app.get("/api/admin/materials", authenticateAdmin, (req, res) => {
+  const { batchId } = req.query;
+  const db = readDb();
+  if (!db.materials) db.materials = [];
+
+  let list = db.materials;
+  if (batchId && typeof batchId === "string" && batchId !== "ALL") {
+    list = list.filter((m) => m.batchId === batchId || m.batchId === "ALL");
+  }
+
+  const enriched = list.map((m) => {
+    const batch = db.batches.find((b) => b.id === m.batchId);
+    return {
+      ...m,
+      batchName: m.batchId === "ALL" ? "All Batches" : batch ? batch.name : "Unassigned Batch",
+    };
+  });
+
+  res.json(enriched.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
+});
+
+// Upload / Create study material (Admin)
+app.post("/api/admin/materials", authenticateAdmin, (req, res) => {
+  const { title, description, batchId, category, fileType, fileName, fileSize, fileUrl } = req.body;
+  const session = (req as any).adminSession;
+
+  if (!title || !String(title).trim()) {
+    return res.status(400).json({ error: "Material title is required" });
+  }
+  if (!fileUrl) {
+    return res.status(400).json({ error: "Please attach or upload a file (PDF or Image)" });
+  }
+
+  const db = readDb();
+  if (!db.materials) db.materials = [];
+
+  const targetBatchId = batchId || "ALL";
+  let targetBatchName = "All Batches";
+  if (targetBatchId !== "ALL") {
+    const found = db.batches.find((b) => b.id === targetBatchId);
+    if (found) targetBatchName = found.name;
+  }
+
+  const newMaterial = {
+    id: "mat_" + Date.now() + "_" + crypto.randomBytes(3).toString("hex"),
+    title: String(title).trim(),
+    description: description ? String(description).trim() : "",
+    batchId: targetBatchId,
+    batchName: targetBatchName,
+    category: category || "Notes",
+    fileType: (fileType === "pdf" || fileType === "image" || fileType === "document" ? fileType : "document") as "pdf" | "image" | "document",
+    fileName: fileName || (fileType === "pdf" ? "Document.pdf" : "Material_Image.png"),
+    fileSize: fileSize || "Unknown size",
+    fileUrl: String(fileUrl),
+    uploadedBy: session.name || "Administrator",
+    createdAt: new Date().toISOString(),
+  };
+
+  db.materials.push(newMaterial);
+  writeDb(db);
+
+  res.status(201).json(newMaterial);
+});
+
+// Delete study material (Admin)
+app.delete("/api/admin/materials/:id", authenticateAdmin, (req, res) => {
+  const { id } = req.params;
+  const db = readDb();
+  if (!db.materials) db.materials = [];
+
+  const index = db.materials.findIndex((m) => m.id === id);
+  if (index === -1) {
+    return res.status(404).json({ error: "Study material not found" });
+  }
+
+  const item = db.materials[index];
+  db.materials.splice(index, 1);
+  writeDb(db);
+  deleteFromFirestore("cbt_materials", id).catch(() => {});
+
+  res.json({ success: true, message: `Material "${item.title}" deleted successfully` });
 });
 
 // Helper functions for AI Question Extraction & Parser Fallbacks
@@ -1098,6 +1207,171 @@ app.post("/api/admin/tests", authenticateAdmin, (req, res) => {
   res.status(201).json({ ...newTest, batchName: batch.name });
 });
 
+// Helper function to re-evaluate and recheck all student results for a test
+function recalculateTestResults(db: any, testId: string) {
+  const test = db.tests.find((t: any) => t.id === testId);
+  if (!test) return null;
+
+  const results = db.results.filter((r: any) => r.testId === testId);
+  const changes: any[] = [];
+
+  const pos = test.positiveMarks;
+  const neg = test.negativeMarks;
+  const unattemptMarks = Number(test.unattemptedMarks) || 0;
+  const totalQuestions = test.questions.length;
+  const maxMarks = totalQuestions * pos;
+
+  results.forEach((res: any) => {
+    const oldScore = res.score;
+    const oldAccuracy = res.accuracy;
+    const oldPercentage = res.percentage;
+
+    // Find student's original attempt answers
+    const attempt = db.attempts.find((a: any) => a.id === res.attemptId);
+    let answersMap: Record<number, string> = {};
+    if (attempt && attempt.answers) {
+      answersMap = { ...attempt.answers };
+    } else if (res.questionAnalysis && Array.isArray(res.questionAnalysis)) {
+      res.questionAnalysis.forEach((qa: any) => {
+        if (qa.studentAnswer !== null && qa.studentAnswer !== undefined) {
+          answersMap[qa.questionNumber] = qa.studentAnswer;
+        }
+      });
+    }
+
+    let attempted = 0;
+    let correct = 0;
+    let wrong = 0;
+    let unattempted = 0;
+
+    const questionAnalysis = test.questions.map((q: any) => {
+      const qType: "mcq" | "integer" = q.questionType === "integer" ? "integer" : "mcq";
+      const rawStudentAns = answersMap[q.questionNumber];
+      const studentAns = rawStudentAns !== undefined && rawStudentAns !== null ? String(rawStudentAns).trim() : null;
+      const isAtt = Boolean(studentAns !== null && studentAns !== "");
+
+      let isCorr = false;
+      let marks = 0;
+
+      if (q.isBonus) {
+        // Bonus Question: Full positive marks awarded to all students
+        isCorr = true;
+        marks = pos;
+        if (isAtt) {
+          attempted++;
+          correct++;
+        } else {
+          unattempted++;
+          correct++;
+        }
+      } else if (isAtt && studentAns !== null) {
+        attempted++;
+        if (qType === "integer") {
+          const studentNum = parseFloat(studentAns);
+          const correctNum = parseFloat(q.correctAnswer);
+          if (!isNaN(studentNum) && !isNaN(correctNum)) {
+            isCorr = Math.abs(studentNum - correctNum) < 0.0001;
+          } else {
+            isCorr = studentAns.toLowerCase() === (q.correctAnswer || "").trim().toLowerCase();
+          }
+        } else {
+          isCorr = studentAns.toUpperCase() === (q.correctAnswer || "").trim().toUpperCase();
+        }
+
+        if (isCorr) {
+          correct++;
+          marks = pos;
+        } else {
+          wrong++;
+          marks = -neg;
+        }
+      } else {
+        unattempted++;
+        marks = unattemptMarks;
+      }
+
+      return {
+        questionNumber: q.questionNumber,
+        questionText: q.questionText,
+        questionType: qType,
+        options: q.options,
+        optionImages: q.optionImages || {},
+        imageUrl: q.imageUrl || "",
+        studentAnswer: studentAns,
+        correctAnswer: q.correctAnswer,
+        isCorrect: isCorr,
+        isAttempted: isAtt,
+        marksAwarded: marks,
+        solution: q.solution || "",
+        isBonus: Boolean(q.isBonus),
+      };
+    });
+
+    const newScore = correct * pos - wrong * neg + unattempted * unattemptMarks;
+    const newAccuracy = attempted > 0 ? Number(((correct / attempted) * 100).toFixed(2)) : 0;
+    const newPercentage = maxMarks > 0 ? Number(((newScore / maxMarks) * 100).toFixed(2)) : 0;
+
+    res.testTitle = test.title;
+    res.subject = test.subject;
+    res.totalQuestions = totalQuestions;
+    res.attempted = attempted;
+    res.correct = correct;
+    res.wrong = wrong;
+    res.unattempted = unattempted;
+    res.positiveMarksPerQ = pos;
+    res.negativeMarksPerQ = neg;
+    res.unattemptedMarksPerQ = unattemptMarks;
+    res.maxMarks = maxMarks;
+    res.score = newScore;
+    res.percentage = newPercentage;
+    res.accuracy = newAccuracy;
+    res.enableLeaderboard = test.enableLeaderboard;
+    res.questionAnalysis = questionAnalysis;
+
+    changes.push({
+      studentId: res.studentId,
+      studentCustomId: res.studentCustomId,
+      studentName: res.studentName,
+      batchName: res.batchName,
+      oldScore,
+      newScore,
+      oldAccuracy,
+      newAccuracy,
+      oldPercentage,
+      newPercentage,
+      scoreDelta: newScore - oldScore,
+    });
+  });
+
+  // Re-compute Ranks per batch for this test
+  const batchIds = Array.from(new Set(results.map((r: any) => r.batchId)));
+  batchIds.forEach((bId) => {
+    const batchResults = db.results
+      .filter((r: any) => r.testId === testId && r.batchId === bId)
+      .sort((a: any, b: any) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+        return a.timeTakenSec - b.timeTakenSec;
+      });
+
+    batchResults.forEach((r: any, idx: number) => {
+      r.rankInBatch = idx + 1;
+      r.totalStudentsInBatch = batchResults.length;
+    });
+  });
+
+  writeDb(db);
+
+  return {
+    success: true,
+    testId,
+    testTitle: test.title,
+    recheckedCount: results.length,
+    changes,
+    message: `Successfully rechecked and evaluated ${results.length} student submission(s).`,
+  };
+}
+
 app.put("/api/admin/tests/:id", authenticateAdmin, (req, res) => {
   const { id } = req.params;
   const {
@@ -1161,14 +1435,93 @@ app.put("/api/admin/tests/:id", authenticateAdmin, (req, res) => {
         correctAnswer: corr,
         solution: q.solution ? String(q.solution).trim() : "",
         imageUrl: q.imageUrl || "",
+        isBonus: Boolean(q.isBonus),
       };
     });
     db.tests[index].totalMarks = db.tests[index].questions.length * db.tests[index].positiveMarks;
   }
 
   writeDb(db);
+
+  // Automatically recheck any student submissions if they exist!
+  const recheckSummary = recalculateTestResults(db, id);
+
   const batch = db.batches.find((b) => b.id === db.tests[index].batchId);
-  res.json({ ...db.tests[index], batchName: batch ? batch.name : "Unknown Batch" });
+  res.json({
+    ...db.tests[index],
+    batchName: batch ? batch.name : "Unknown Batch",
+    recheckSummary,
+  });
+});
+
+// Admin: Quick Answer Key Correction and Live Re-evaluate Submissions
+app.post("/api/admin/tests/:id/answer-key-correction", authenticateAdmin, (req, res) => {
+  const { id } = req.params;
+  const { answerKeys, bonusQuestions, positiveMarks, negativeMarks, unattemptedMarks } = req.body;
+
+  const db = readDb();
+  const test = db.tests.find((t) => t.id === id);
+  if (!test) {
+    return res.status(404).json({ error: "Test not found" });
+  }
+
+  if (positiveMarks !== undefined && Number(positiveMarks) >= 0) {
+    test.positiveMarks = Number(positiveMarks);
+  }
+  if (negativeMarks !== undefined && Number(negativeMarks) >= 0) {
+    test.negativeMarks = Number(negativeMarks);
+  }
+  if (unattemptedMarks !== undefined) {
+    test.unattemptedMarks = Number(unattemptedMarks);
+  }
+
+  // Update specific answer keys
+  if (answerKeys && typeof answerKeys === "object") {
+    test.questions.forEach((q) => {
+      const newKey = answerKeys[q.questionNumber];
+      if (newKey !== undefined && newKey !== null) {
+        if (q.questionType === "integer") {
+          q.correctAnswer = String(newKey).trim();
+        } else {
+          const upper = String(newKey).toUpperCase().trim();
+          if (["A", "B", "C", "D"].includes(upper)) {
+            q.correctAnswer = upper;
+          }
+        }
+      }
+
+      // Bonus toggle
+      if (Array.isArray(bonusQuestions)) {
+        q.isBonus = bonusQuestions.includes(q.questionNumber);
+      }
+    });
+  }
+
+  test.totalMarks = test.questions.length * test.positiveMarks;
+  writeDb(db);
+
+  // Run full re-evaluation on all student attempts and results
+  const recheckSummary = recalculateTestResults(db, id);
+
+  res.json({
+    success: true,
+    message: `Answer key updated and ${recheckSummary?.recheckedCount || 0} student submissions rechecked!`,
+    test,
+    recheckSummary,
+  });
+});
+
+// Admin: Recheck / Re-evaluate All Results for a Test on demand
+app.post("/api/admin/tests/:id/recheck-results", authenticateAdmin, (req, res) => {
+  const { id } = req.params;
+  const db = readDb();
+  const test = db.tests.find((t) => t.id === id);
+  if (!test) {
+    return res.status(404).json({ error: "Test not found" });
+  }
+
+  const recheckSummary = recalculateTestResults(db, id);
+  res.json(recheckSummary || { success: true, recheckedCount: 0, changes: [], message: "No submissions found to recheck." });
 });
 
 app.post("/api/admin/tests/:id/publish", authenticateAdmin, (req, res) => {
@@ -1339,6 +1692,27 @@ app.get("/api/student/tests", authenticateStudent, (req, res) => {
     });
 
   res.json(availableTests);
+});
+
+// Student Study Materials & Documents (PDF / Images assigned to Batch or ALL)
+app.get("/api/student/materials", authenticateStudent, (req, res) => {
+  const session = (req as any).studentSession;
+  const db = readDb();
+  if (!db.materials) db.materials = [];
+
+  const studentBatchId = session.batchId;
+  const studentBatch = db.batches.find((b) => b.id === studentBatchId);
+  const studentBatchName = studentBatch ? studentBatch.name : "My Batch";
+
+  const materials = db.materials
+    .filter((m) => m.batchId === studentBatchId || m.batchId === "ALL")
+    .map((m) => ({
+      ...m,
+      batchName: m.batchId === "ALL" ? "All Batches" : studentBatchName,
+    }))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  res.json(materials);
 });
 
 // Start or resume test attempt
@@ -1752,6 +2126,15 @@ async function startServer() {
               changed = true;
             }
           }
+          if (cloudData.materials && Array.isArray(cloudData.materials)) {
+            if (!currentDb.materials) currentDb.materials = [];
+            for (const cm of cloudData.materials) {
+              if (!currentDb.materials.some((m) => m.id === cm.id)) {
+                currentDb.materials.push(cm);
+                changed = true;
+              }
+            }
+          }
 
           if (changed) {
             fs.writeFileSync(DB_FILE, JSON.stringify(currentDb, null, 2), "utf8");
@@ -1763,6 +2146,7 @@ async function startServer() {
               students: currentDb.students,
               tests: currentDb.tests,
               results: currentDb.results,
+              materials: currentDb.materials || [],
             }).catch(() => {});
           }
         }
