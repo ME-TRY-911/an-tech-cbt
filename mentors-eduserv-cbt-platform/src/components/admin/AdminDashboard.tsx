@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { Batch, Student, Test, StudyMaterial, RecheckResultSummary, Question } from "../../types";
+import { DocumentViewerModal } from "../common/DocumentViewerModal";
 
 type AdminTab = "create-test" | "tests" | "students" | "batches" | "results" | "materials";
 
@@ -3562,6 +3563,12 @@ D. Acceleration`);
           </div>
         </div>
       )}
+
+      {/* Universal Document / PDF Viewer Modal */}
+      <DocumentViewerModal
+        material={previewMaterial}
+        onClose={() => setPreviewMaterial(null)}
+      />
     </div>
   );
 };
