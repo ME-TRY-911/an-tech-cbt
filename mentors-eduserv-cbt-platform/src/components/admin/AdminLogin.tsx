@@ -79,7 +79,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess, onCancel
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="ADMIN"
+                placeholder="Enter Admin ID"
                 required
                 className="w-full pl-9 pr-3 py-2.5 bg-white border-2 border-slate-200 focus:border-sky-500 text-slate-900 rounded text-sm placeholder-slate-400 transition outline-none uppercase font-semibold"
               />
