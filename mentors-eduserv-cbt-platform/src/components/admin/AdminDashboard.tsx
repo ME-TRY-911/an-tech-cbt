@@ -30,11 +30,26 @@ import {
   ListOrdered,
   PlusCircle,
   Cloud,
+  BookOpen,
+  FolderPlus,
+  Download,
+  ExternalLink,
+  File,
+  Search,
+  Share2,
+  CheckSquare,
+  ListChecks,
+  Sliders,
+  Award,
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  Zap,
 } from "lucide-react";
 import { api } from "../../lib/api";
-import { Batch, Student, Test } from "../../types";
+import { Batch, Student, Test, StudyMaterial, RecheckResultSummary, Question } from "../../types";
 
-type AdminTab = "create-test" | "tests" | "students" | "batches" | "results";
+type AdminTab = "create-test" | "tests" | "students" | "batches" | "results" | "materials";
 
 export const AdminDashboard: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<AdminTab>("create-test");
@@ -89,10 +104,27 @@ export const AdminDashboard: React.FC = () => {
   const [selectedResultBatch, setSelectedResultBatch] = useState<string>("");
   const [selectedResultDetail, setSelectedResultDetail] = useState<any | null>(null);
 
+  // Batch Materials State
+  const [materials, setMaterials] = useState<StudyMaterial[]>([]);
+  const [matTitle, setMatTitle] = useState("");
+  const [matDesc, setMatDesc] = useState("");
+  const [matBatchId, setMatBatchId] = useState("ALL");
+  const [matCategory, setMatCategory] = useState<StudyMaterial["category"]>("Notes");
+  const [matFileName, setMatFileName] = useState("");
+  const [matFileSize, setMatFileSize] = useState("");
+  const [matFileType, setMatFileType] = useState<"pdf" | "image" | "document">("pdf");
+  const [matFileUrl, setMatFileUrl] = useState<string | null>(null);
+  const [matIsDragging, setMatIsDragging] = useState(false);
+  const [matUploading, setMatUploading] = useState(false);
+  const [filterMatBatch, setFilterMatBatch] = useState("ALL");
+  const [filterMatCategory, setFilterMatCategory] = useState("ALL");
+  const [searchMatQuery, setSearchMatQuery] = useState("");
+  const [previewMaterial, setPreviewMaterial] = useState<StudyMaterial | null>(null);
+
   // Safe In-App Delete Confirmation Modal State (Replaces blocked window.confirm)
   const [editingTestId, setEditingTestId] = useState<string | null>(null);
   const [deleteModal, setDeleteModal] = useState<{
-    type: "test" | "batch" | "student";
+    type: "test" | "batch" | "student" | "material";
     id: string;
     title: string;
     subtitle?: string;
@@ -101,20 +133,35 @@ export const AdminDashboard: React.FC = () => {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<any>(null);
 
+  // Answer Key Correction & Live Recheck States
+  const [akModalTest, setAkModalTest] = useState<Test | null>(null);
+  const [akQuestions, setAkQuestions] = useState<Question[]>([]);
+  const [akPosMarks, setAkPosMarks] = useState<number>(4);
+  const [akNegMarks, setAkNegMarks] = useState<number>(1);
+  const [akUnattemptMarks, setAkUnattemptMarks] = useState<number>(0);
+  const [akShorthandInput, setAkShorthandInput] = useState<string>("");
+  const [akSearchFilter, setAkSearchFilter] = useState<string>("");
+  const [akTypeFilter, setAkTypeFilter] = useState<"ALL" | "MCQ" | "INTEGER" | "BONUS">("ALL");
+  const [akSaving, setAkSaving] = useState<boolean>(false);
+  const [recheckSummaryModal, setRecheckSummaryModal] = useState<RecheckResultSummary | null>(null);
+  const [recheckingDirectId, setRecheckingDirectId] = useState<string | null>(null);
+
   // Initial Data Fetch
   const refreshAllData = async () => {
     try {
       setLoading(true);
-      const [batchesRes, studentsRes, testsRes, resultsRes] = await Promise.all([
+      const [batchesRes, studentsRes, testsRes, resultsRes, materialsRes] = await Promise.all([
         api.getBatches(),
         api.getStudents(),
         api.getAdminTests(),
         api.getAdminResults(),
+        api.getAdminMaterials().catch(() => []),
       ]);
       setBatches(batchesRes);
       setStudents(studentsRes);
       setTests(testsRes);
       setResults(resultsRes);
+      setMaterials(materialsRes);
 
       if (batchesRes.length > 0) {
         setTestBatchId((prev) => (prev && batchesRes.some((b) => b.id === prev) ? prev : batchesRes[0].id));
@@ -162,6 +209,114 @@ export const AdminDashboard: React.FC = () => {
   const showMsg = (type: "success" | "error", msg: string) => {
     setFeedback({ type, msg });
     setTimeout(() => setFeedback(null), 5000);
+  };
+
+  // Open Answer Key Correction Modal
+  const handleOpenAnswerKeyCorrection = (test: Test) => {
+    setAkModalTest(test);
+    setAkQuestions(JSON.parse(JSON.stringify(test.questions || [])));
+    setAkPosMarks(test.positiveMarks ?? 4);
+    setAkNegMarks(test.negativeMarks ?? 1);
+    setAkUnattemptMarks(test.unattemptedMarks ?? 0);
+    setAkSearchFilter("");
+    setAkTypeFilter("ALL");
+
+    // Build shorthand string representation
+    const shorthand = (test.questions || [])
+      .map((q) => `${q.questionNumber}-${q.correctAnswer || "?"}${q.isBonus ? "(BONUS)" : ""}`)
+      .join(" ");
+    setAkShorthandInput(shorthand);
+  };
+
+  // Apply Shorthand Answer Key parser
+  const handleApplyShorthandKeys = () => {
+    if (!akShorthandInput.trim()) return;
+    const tokens = akShorthandInput.trim().split(/[\s,;]+/);
+    const updated = [...akQuestions];
+    let matched = 0;
+
+    tokens.forEach((token) => {
+      // Formats supported: 1-A, 1:B, 1.C, 1=D, 1-12.5, 1-BONUS, Q1-A, Q1:B
+      const m = token.match(/^(?:Q|q)?(\d+)[\.\-:\=](.+)$/);
+      if (m) {
+        const qNum = parseInt(m[1], 10);
+        let rawVal = m[2].trim();
+        const isBonusFlag = /bonus|drop/i.test(rawVal);
+        rawVal = rawVal.replace(/\(bonus\)|\(drop\)|bonus|drop/gi, "").trim();
+
+        const targetQ = updated.find((q) => q.questionNumber === qNum);
+        if (targetQ) {
+          if (isBonusFlag) {
+            targetQ.isBonus = true;
+          }
+          if (rawVal) {
+            if (targetQ.questionType === "integer") {
+              targetQ.correctAnswer = rawVal;
+            } else {
+              const upper = rawVal.toUpperCase();
+              if (["A", "B", "C", "D"].includes(upper)) {
+                targetQ.correctAnswer = upper;
+              }
+            }
+          }
+          matched++;
+        }
+      }
+    });
+
+    setAkQuestions(updated);
+    showMsg("success", `Parsed and updated ${matched} question keys!`);
+  };
+
+  // Save Answer Key Changes and automatically re-score all students
+  const handleSaveAnswerKeyAndRecheck = async () => {
+    if (!akModalTest) return;
+    try {
+      setAkSaving(true);
+      const answerKeys: Record<number, string> = {};
+      const bonusQuestions: number[] = [];
+
+      akQuestions.forEach((q) => {
+        answerKeys[q.questionNumber] = q.correctAnswer;
+        if (q.isBonus) {
+          bonusQuestions.push(q.questionNumber);
+        }
+      });
+
+      const res = await api.correctAnswerKeyAndRecheck(akModalTest.id, {
+        answerKeys,
+        bonusQuestions,
+        positiveMarks: akPosMarks,
+        negativeMarks: akNegMarks,
+        unattemptedMarks: akUnattemptMarks,
+      });
+
+      setAkModalTest(null);
+      if (res.recheckSummary && res.recheckSummary.recheckedCount > 0) {
+        setRecheckSummaryModal(res.recheckSummary);
+      } else {
+        showMsg("success", `Answer key updated! (0 students have submitted this test yet).`);
+      }
+      await refreshAllData();
+    } catch (err: any) {
+      showMsg("error", err.message || "Failed to update answer key & recheck test");
+    } finally {
+      setAkSaving(false);
+    }
+  };
+
+  // Direct Recheck on Demand for any test
+  const handleDirectRecheckTest = async (test: Test) => {
+    try {
+      setRecheckingDirectId(test.id);
+      const summary = await api.recheckTestResults(test.id);
+      setRecheckSummaryModal(summary);
+      await refreshAllData();
+    } catch (err: any) {
+      showMsg("error", err.message || "Failed to recheck submissions");
+    } finally {
+      setRecheckingDirectId(null);
+    }
   };
 
   // Process file upload
@@ -684,6 +839,10 @@ D. Acceleration`);
         await api.deleteStudent(deleteModal.id);
         setStudents((prev) => prev.filter((s) => s.id !== deleteModal.id));
         showMsg("success", `Student "${deleteModal.title}" deleted successfully`);
+      } else if (deleteModal.type === "material") {
+        await api.deleteMaterial(deleteModal.id);
+        setMaterials((prev) => prev.filter((m) => m.id !== deleteModal.id));
+        showMsg("success", `Study Material "${deleteModal.title}" deleted successfully`);
       }
       setDeleteModal(null);
       refreshAllData();
@@ -693,6 +852,117 @@ D. Acceleration`);
       setDeleting(false);
     }
   };
+
+  // Material Upload & File Process Handlers
+  const processMaterialFile = (file: File) => {
+    const formattedSize =
+      file.size > 1024 * 1024
+        ? (file.size / (1024 * 1024)).toFixed(2) + " MB"
+        : (file.size / 1024).toFixed(1) + " KB";
+
+    const lowerName = file.name.toLowerCase();
+    let fType: "pdf" | "image" | "document" = "document";
+    if (file.type.includes("pdf") || lowerName.endsWith(".pdf")) {
+      fType = "pdf";
+    } else if (file.type.includes("image") || lowerName.match(/\.(png|jpg|jpeg|webp|svg|gif)$/i)) {
+      fType = "image";
+    }
+
+    setMatFileName(file.name);
+    setMatFileSize(formattedSize);
+    setMatFileType(fType);
+
+    if (!matTitle) {
+      const autoTitle = file.name.replace(/\.[^/.]+$/, "").replace(/[_\-\.]+/g, " ");
+      setMatTitle(autoTitle);
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const res = event.target?.result as string;
+      setMatFileUrl(res);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleMaterialFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processMaterialFile(file);
+    }
+  };
+
+  const handleMaterialDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setMatIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processMaterialFile(file);
+    }
+  };
+
+  const handleUploadMaterial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!matTitle.trim()) {
+      showMsg("error", "Please enter a title for this material");
+      return;
+    }
+    if (!matFileUrl) {
+      showMsg("error", "Please upload or drop a PDF or Image file");
+      return;
+    }
+
+    try {
+      setMatUploading(true);
+      const created = await api.createMaterial({
+        title: matTitle.trim(),
+        description: matDesc.trim(),
+        batchId: matBatchId,
+        category: matCategory,
+        fileType: matFileType,
+        fileName: matFileName || (matFileType === "pdf" ? "Document.pdf" : "Material.png"),
+        fileSize: matFileSize || "100 KB",
+        fileUrl: matFileUrl,
+      });
+
+      setMaterials((prev) => [created, ...prev]);
+      showMsg("success", `Study Material "${created.title}" successfully shared with ${created.batchName || "batch"}!`);
+
+      // Reset form
+      setMatTitle("");
+      setMatDesc("");
+      setMatFileUrl(null);
+      setMatFileName("");
+      setMatFileSize("");
+    } catch (err: any) {
+      showMsg("error", err.message || "Failed to upload study material");
+    } finally {
+      setMatUploading(false);
+    }
+  };
+
+  const handleDeleteMaterial = (mat: StudyMaterial) => {
+    setDeleteModal({
+      type: "material",
+      id: mat.id,
+      title: mat.title,
+      subtitle: `${mat.category} • ${mat.batchName || "Batch"} • ${mat.fileName} (${mat.fileSize || ""})`,
+    });
+  };
+
+  // Filtered materials
+  const filteredMaterials = materials.filter((m) => {
+    if (filterMatBatch !== "ALL" && m.batchId !== filterMatBatch && m.batchId !== "ALL") return false;
+    if (filterMatCategory !== "ALL" && m.category !== filterMatCategory) return false;
+    if (searchMatQuery.trim()) {
+      const q = searchMatQuery.toLowerCase();
+      const matchTitle = m.title.toLowerCase().includes(q);
+      const matchDesc = (m.description || "").toLowerCase().includes(q);
+      const matchFile = (m.fileName || "").toLowerCase().includes(q);
+      if (!matchTitle && !matchDesc && !matchFile) return false;
+    }
+    return true;
+  });
 
   // Filtered results
   const filteredResults = results.filter((r) => {
@@ -831,6 +1101,18 @@ D. Acceleration`);
         >
           <BarChart2 className="w-4 h-4 text-amber-500" />
           <span>Results & Rankings ({results.length})</span>
+        </button>
+
+        <button
+          onClick={() => setCurrentTab("materials")}
+          className={`px-3.5 py-2 rounded text-xs sm:text-sm font-bold whitespace-nowrap flex items-center gap-2 transition cursor-pointer ${
+            currentTab === "materials"
+              ? "bg-slate-900 text-white shadow-xs"
+              : "bg-white text-slate-700 hover:bg-slate-100 border border-slate-300"
+          }`}
+        >
+          <BookOpen className="w-4 h-4 text-rose-500" />
+          <span>Batch Materials & PDFs ({materials.length})</span>
         </button>
       </div>
 
@@ -1769,33 +2051,54 @@ D. Acceleration`);
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => handleStartEditTest(test)}
-                      className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-                      title="Edit Test Paper (Questions, Diagrams, Options, Answers, Marking Scheme)"
-                    >
-                      <Edit2 className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Edit Paper</span>
-                    </button>
-                    <button
-                      onClick={() => handleTogglePublishTest(test)}
-                      className={`px-3.5 py-1.5 text-xs font-bold rounded border transition cursor-pointer ${
-                        test.status === "published"
-                          ? "bg-white hover:bg-slate-100 text-slate-700 border-slate-300"
-                          : "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs"
-                      }`}
-                    >
-                      {test.status === "published" ? "Move to Draft" : "Publish to Batch"}
-                    </button>
-                    <button
-                      onClick={() => handleDeleteTest(test)}
-                      className="p-2 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer transition"
-                      title="Delete Test"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => handleOpenAnswerKeyCorrection(test)}
+                        className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                        title="Correct Answer Key, Mark Bonus Questions & Live Re-score All Submissions"
+                      >
+                        <Key className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Answer Key & Recheck</span>
+                      </button>
+
+                      {results.filter((r) => r.testId === test.id).length > 0 && (
+                        <button
+                          onClick={() => handleDirectRecheckTest(test)}
+                          disabled={recheckingDirectId === test.id}
+                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded text-xs font-bold flex items-center gap-1 transition cursor-pointer shadow-xs disabled:opacity-50"
+                          title="Re-calculate all student scores and ranks for this test"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 text-emerald-600 ${recheckingDirectId === test.id ? "animate-spin" : ""}`} />
+                          <span>Recheck ({results.filter((r) => r.testId === test.id).length})</span>
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => handleStartEditTest(test)}
+                        className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                        title="Edit Test Paper (Questions, Diagrams, Options, Answers, Marking Scheme)"
+                      >
+                        <Edit2 className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Edit Paper</span>
+                      </button>
+                      <button
+                        onClick={() => handleTogglePublishTest(test)}
+                        className={`px-3.5 py-1.5 text-xs font-bold rounded border transition cursor-pointer ${
+                          test.status === "published"
+                            ? "bg-white hover:bg-slate-100 text-slate-700 border-slate-300"
+                            : "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs"
+                        }`}
+                      >
+                        {test.status === "published" ? "Move to Draft" : "Publish to Batch"}
+                      </button>
+                      <button
+                        onClick={() => handleDeleteTest(test)}
+                        className="p-2 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer transition"
+                        title="Delete Test"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                 </div>
               ))
             )}
@@ -2082,14 +2385,14 @@ D. Acceleration`);
               <span>Student Results & Batch Rankings</span>
             </h2>
 
-            {/* Filters */}
+            {/* Filters & Actions */}
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
               <select
                 value={selectedResultTest}
                 onChange={(e) => setSelectedResultTest(e.target.value)}
                 className="px-2.5 py-1.5 bg-white border-2 border-slate-200 rounded text-slate-800 outline-none cursor-pointer"
               >
-                <option value="">All Tests</option>
+                <option value="">All Tests ({tests.length})</option>
                 {tests.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.title}
@@ -2102,13 +2405,41 @@ D. Acceleration`);
                 onChange={(e) => setSelectedResultBatch(e.target.value)}
                 className="px-2.5 py-1.5 bg-white border-2 border-slate-200 rounded text-slate-800 outline-none cursor-pointer"
               >
-                <option value="">All Batches</option>
+                <option value="">All Batches ({batches.length})</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
                 ))}
               </select>
+
+              {selectedResultTest && (
+                (() => {
+                  const currTest = tests.find((t) => t.id === selectedResultTest);
+                  if (!currTest) return null;
+                  return (
+                    <div className="flex items-center gap-1.5 pl-1">
+                      <button
+                        onClick={() => handleOpenAnswerKeyCorrection(currTest)}
+                        className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded flex items-center gap-1 cursor-pointer transition shadow-xs"
+                        title="Edit Answer Key & Re-evaluate results for this test"
+                      >
+                        <Key className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Fix Answer Key</span>
+                      </button>
+                      <button
+                        onClick={() => handleDirectRecheckTest(currTest)}
+                        disabled={recheckingDirectId === currTest.id}
+                        className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded flex items-center gap-1 cursor-pointer transition shadow-xs disabled:opacity-50"
+                        title="Recheck and recalculate all student scores"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-emerald-600 ${recheckingDirectId === currTest.id ? "animate-spin" : ""}`} />
+                        <span>Recheck Results</span>
+                      </button>
+                    </div>
+                  );
+                })()
+              )}
             </div>
           </div>
 
@@ -2163,6 +2494,406 @@ D. Acceleration`);
                   </button>
                 </div>
               ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* TAB 6: BATCH STUDY MATERIALS, PDFS & IMAGES */}
+      {/* ==================================================== */}
+      {currentTab === "materials" && (
+        <div className="space-y-6">
+          {/* Upload New Material Card */}
+          <div className="bg-white border border-slate-300 rounded-lg p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <Upload className="w-5 h-5 text-rose-600" />
+                  <span>Upload & Share Material / PDF / Image</span>
+                </h2>
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  Share notes, assignments, DPPs, formula sheets, diagrams, or question PDFs with specific batches.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleUploadMaterial} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {/* Target Batch */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Assign To Batch *
+                  </label>
+                  <select
+                    value={matBatchId}
+                    onChange={(e) => setMatBatchId(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border-2 border-slate-200 focus:border-rose-500 rounded text-xs sm:text-sm text-slate-900 outline-none cursor-pointer"
+                  >
+                    <option value="ALL">🌐 All Batches (Universal Access)</option>
+                    {batches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Material Category */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Document Category *
+                  </label>
+                  <select
+                    value={matCategory}
+                    onChange={(e) => setMatCategory(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white border-2 border-slate-200 focus:border-rose-500 rounded text-xs sm:text-sm text-slate-900 outline-none cursor-pointer"
+                  >
+                    <option value="Notes">📖 Study Notes / Handouts</option>
+                    <option value="Assignment">📝 Assignment / DPP</option>
+                    <option value="Formula Sheet">⚡ Formula Sheet / Summary</option>
+                    <option value="Question Paper PDF">📄 Question Paper PDF</option>
+                    <option value="Solution PDF">💡 Solution / Answer Key PDF</option>
+                    <option value="Diagram / Image">🖼️ Diagram / Image / Mindmap</option>
+                    <option value="Other">📁 Other Resource</option>
+                  </select>
+                </div>
+
+                {/* Title */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Material Title *
+                  </label>
+                  <input
+                    type="text"
+                    value={matTitle}
+                    onChange={(e) => setMatTitle(e.target.value)}
+                    placeholder="e.g. Physics Ch-01 Formula Sheet"
+                    className="w-full px-3 py-2 bg-white border-2 border-slate-200 focus:border-rose-500 rounded text-xs sm:text-sm text-slate-900 outline-none"
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Description / Instructions */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Description / Study Instructions (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={matDesc}
+                  onChange={(e) => setMatDesc(e.target.value)}
+                  placeholder="e.g. Read through sections 1-4 before attempting Sunday's mock test."
+                  className="w-full px-3 py-2 bg-white border-2 border-slate-200 focus:border-rose-500 rounded text-xs sm:text-sm text-slate-900 outline-none"
+                />
+              </div>
+
+              {/* File Drop Area */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Upload PDF or Image File *
+                </label>
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setMatIsDragging(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    setMatIsDragging(false);
+                  }}
+                  onDrop={handleMaterialDrop}
+                  className={`border-2 border-dashed rounded-lg p-5 text-center transition ${
+                    matIsDragging
+                      ? "border-rose-500 bg-rose-50/60"
+                      : matFileUrl
+                      ? "border-emerald-400 bg-emerald-50/40"
+                      : "border-slate-300 hover:border-rose-400 bg-slate-50/50"
+                  }`}
+                >
+                  {matFileUrl ? (
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-2 bg-white border border-emerald-200 rounded-lg shadow-xs">
+                      <div className="flex items-center gap-3 text-left">
+                        <div className="w-10 h-10 rounded bg-emerald-100 text-emerald-700 flex items-center justify-center font-black text-xs shrink-0">
+                          {matFileType === "pdf" ? "PDF" : matFileType === "image" ? "IMG" : "DOC"}
+                        </div>
+                        <div>
+                          <div className="text-xs sm:text-sm font-bold text-slate-900">{matFileName}</div>
+                          <div className="text-[11px] text-slate-500 font-medium">
+                            {matFileSize} • {matFileType.toUpperCase()} Document Ready
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMatFileUrl(null);
+                            setMatFileName("");
+                            setMatFileSize("");
+                          }}
+                          className="px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 font-bold rounded border border-red-200 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <Upload className="w-8 h-8 text-rose-500 mx-auto mb-2 opacity-80" />
+                      <p className="text-xs sm:text-sm font-bold text-slate-800">
+                        Drag and drop your PDF or Image file here, or browse
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-medium mt-1">
+                        Supports PDF documents, PNG, JPG, JPEG, WebP, SVG, DOC, DOCX
+                      </p>
+                      <label className="inline-block mt-3 px-4 py-1.5 bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs rounded border border-slate-300 shadow-xs cursor-pointer">
+                        <span>Browse File</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp,.svg,.doc,.docx"
+                          onChange={handleMaterialFileUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Submit Button */}
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={matUploading || !matFileUrl}
+                  className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded shadow-xs flex items-center gap-2 transition cursor-pointer"
+                >
+                  {matUploading ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Publishing to Batch...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Publish & Share With Batch</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Repository & List */}
+          <div className="bg-white border border-slate-300 rounded-lg p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-rose-600" />
+                  <span>Shared Batch Materials ({materials.length})</span>
+                </h3>
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={searchMatQuery}
+                    onChange={(e) => setSearchMatQuery(e.target.value)}
+                    placeholder="Search material..."
+                    className="pl-8 pr-2.5 py-1.5 bg-white border border-slate-200 rounded text-slate-800 text-xs outline-none"
+                  />
+                </div>
+
+                <select
+                  value={filterMatBatch}
+                  onChange={(e) => setFilterMatBatch(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="ALL">All Batches</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={filterMatCategory}
+                  onChange={(e) => setFilterMatCategory(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="ALL">All Categories</option>
+                  <option value="Notes">Notes</option>
+                  <option value="Assignment">Assignments / DPP</option>
+                  <option value="Formula Sheet">Formula Sheets</option>
+                  <option value="Question Paper PDF">Question Paper PDF</option>
+                  <option value="Solution PDF">Solution PDF</option>
+                  <option value="Diagram / Image">Diagram / Images</option>
+                </select>
+              </div>
+            </div>
+
+            {/* List */}
+            {filteredMaterials.length === 0 ? (
+              <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-lg">
+                <BookOpen className="w-8 h-8 text-slate-400 mx-auto mb-2 opacity-60" />
+                <p className="text-xs font-bold text-slate-700">No study materials found</p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Upload a PDF or image above to share it with your students.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredMaterials.map((m) => (
+                  <div
+                    key={m.id}
+                    className="bg-white border-2 border-slate-200 hover:border-rose-400 rounded-lg p-4 transition shadow-xs flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded border ${
+                            m.category === "Formula Sheet"
+                              ? "bg-purple-50 text-purple-700 border-purple-200"
+                              : m.category === "Assignment"
+                              ? "bg-blue-50 text-blue-700 border-blue-200"
+                              : m.fileType === "image"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-rose-50 text-rose-700 border-rose-200"
+                          }`}
+                        >
+                          {m.category}
+                        </span>
+
+                        <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                          {m.batchName || "All Batches"}
+                        </span>
+                      </div>
+
+                      <h4 className="text-sm font-black text-slate-900 leading-snug line-clamp-2">
+                        {m.title}
+                      </h4>
+
+                      {m.description && (
+                        <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                          {m.description}
+                        </p>
+                      )}
+
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500 font-medium">
+                        <File className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{m.fileName}</span>
+                        <span>•</span>
+                        <span>{m.fileSize || "File"}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => setPreviewMaterial(m)}
+                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Preview</span>
+                        </button>
+
+                        <a
+                          href={m.fileUrl}
+                          download={m.fileName}
+                          className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold rounded flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Save</span>
+                        </a>
+                      </div>
+
+                      <button
+                        onClick={() => handleDeleteMaterial(m)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 cursor-pointer transition"
+                        title="Delete Material"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Material In-App Full Viewer / Preview Modal */}
+      {previewMaterial && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
+          <div className="w-full max-w-4xl bg-white border border-slate-300 rounded-xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  {previewMaterial.fileType === "image" ? (
+                    <ImageIcon className="w-4 h-4" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                    {previewMaterial.title}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-medium truncate">
+                    {previewMaterial.category} • {previewMaterial.batchName} • {previewMaterial.fileName}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewMaterial.fileUrl}
+                  download={previewMaterial.fileName}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+
+                <button
+                  onClick={() => setPreviewMaterial(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-200 cursor-pointer transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body: Document Viewer */}
+            <div className="p-4 bg-slate-900 flex-1 overflow-auto flex items-center justify-center min-h-[50vh]">
+              {previewMaterial.fileType === "image" || previewMaterial.fileUrl.startsWith("data:image/") ? (
+                <img
+                  src={previewMaterial.fileUrl}
+                  alt={previewMaterial.title}
+                  className="max-h-[70vh] max-w-full object-contain rounded shadow-lg"
+                />
+              ) : (
+                <iframe
+                  src={previewMaterial.fileUrl}
+                  title={previewMaterial.title}
+                  className="w-full h-[70vh] rounded bg-white border-0 shadow-lg"
+                />
+              )}
+            </div>
+
+            {/* Modal Footer Description */}
+            {previewMaterial.description && (
+              <div className="px-5 py-3 bg-white border-t border-slate-200 text-xs text-slate-700 font-medium">
+                <strong>Notes:</strong> {previewMaterial.description}
+              </div>
             )}
           </div>
         </div>
@@ -2313,6 +3044,519 @@ D. Acceleration`);
                     <span>Yes, Delete Permanently</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* ANSWER KEY CORRECTION & MARKING SCHEME MODAL */}
+      {/* ==================================================== */}
+      {akModalTest && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150">
+          <div className="w-full max-w-5xl bg-white border border-slate-300 rounded-xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3 shrink-0">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 rounded font-bold text-xs flex items-center gap-1">
+                    <Key className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Answer Key Correction & Re-evaluate</span>
+                  </span>
+                  <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                    {akModalTest.subject}
+                  </span>
+                  <span className="text-xs text-slate-600 font-medium">
+                    Batch: <strong className="text-slate-900">{akModalTest.batchName}</strong>
+                  </span>
+                </div>
+                <h3 className="text-base sm:text-lg font-black text-slate-950">
+                  {akModalTest.title}
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  Update correct options, integer answers, or declare bonus questions. Saving will{" "}
+                  <strong className="text-emerald-700 font-bold">
+                    instantly re-evaluate all {results.filter((r) => r.testId === akModalTest.id).length} student results & batch rankings
+                  </strong>.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => !akSaving && setAkModalTest(null)}
+                disabled={akSaving}
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded hover:bg-slate-200 cursor-pointer transition shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Sub-header: Marking Scheme & Quick Shorthand Key Bar */}
+            <div className="p-4 bg-slate-100/90 border-b border-slate-200 space-y-3 shrink-0">
+              {/* Marking Scheme Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-white p-3 rounded-lg border border-slate-200 shadow-2xs">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-bold text-slate-700">Correct (+ Marks):</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={akPosMarks}
+                      onChange={(e) => setAkPosMarks(Math.max(0, parseFloat(e.target.value) || 0))}
+                      className="w-16 px-2 py-1 bg-white border border-slate-300 rounded font-bold text-emerald-700 text-center outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-bold text-slate-700">Wrong (- Marks):</label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0"
+                      value={akNegMarks}
+                      onChange={(e) => setAkNegMarks(Math.max(0, parseFloat(e.target.value) || 0))}
+                      className="w-16 px-2 py-1 bg-white border border-slate-300 rounded font-bold text-red-700 text-center outline-none focus:border-red-500"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-bold text-slate-700">Blank/Unattempted:</label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      value={akUnattemptMarks}
+                      onChange={(e) => setAkUnattemptMarks(parseFloat(e.target.value) || 0)}
+                      className="w-16 px-2 py-1 bg-white border border-slate-300 rounded font-bold text-slate-700 text-center outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-xs text-slate-600 font-medium">
+                  Total Questions: <strong className="text-slate-900">{akQuestions.length}</strong> • Max Marks:{" "}
+                  <strong className="text-blue-700 font-bold">{akQuestions.length * akPosMarks}</strong>
+                </div>
+              </div>
+
+              {/* Shorthand Key Quick Paste Bar */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-slate-700 flex items-center gap-1">
+                    <Zap className="w-3 h-3 text-amber-600" />
+                    <span>Quick Shorthand Key Input (e.g. 1-A 2-B 3-C 4-12.5 5-BONUS)</span>
+                  </span>
+                  <span className="text-slate-500">Separators: space, comma, semicolon</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={akShorthandInput}
+                    onChange={(e) => setAkShorthandInput(e.target.value)}
+                    placeholder="e.g. 1-A 2-C 3-D 4-B 5-15 6-BONUS"
+                    className="flex-1 px-3 py-1.5 bg-white border border-slate-300 focus:border-amber-500 rounded text-xs font-mono text-slate-900 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyShorthandKeys}
+                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded shadow-xs cursor-pointer shrink-0"
+                  >
+                    Apply Key
+                  </button>
+                </div>
+              </div>
+
+              {/* Filters & Search in modal */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <span className="text-slate-500 text-[11px] mr-1">Filter:</span>
+                  {(["ALL", "MCQ", "INTEGER", "BONUS"] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setAkTypeFilter(tab)}
+                      className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                        akTypeFilter === tab
+                          ? "bg-slate-900 text-white shadow-xs"
+                          : "bg-white text-slate-600 border border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {tab === "ALL" ? `All (${akQuestions.length})` : tab}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-48 sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={akSearchFilter}
+                    onChange={(e) => setAkSearchFilter(e.target.value)}
+                    placeholder="Search question text..."
+                    className="w-full pl-8 pr-2.5 py-1 bg-white border border-slate-300 focus:border-blue-500 rounded text-xs text-slate-900 outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Body: Question Answer Key List */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 bg-slate-50">
+              {akQuestions
+                .filter((q) => {
+                  if (akTypeFilter === "MCQ" && q.questionType === "integer") return false;
+                  if (akTypeFilter === "INTEGER" && q.questionType !== "integer") return false;
+                  if (akTypeFilter === "BONUS" && !q.isBonus) return false;
+                  if (akSearchFilter.trim()) {
+                    const query = akSearchFilter.toLowerCase();
+                    return (
+                      q.questionText.toLowerCase().includes(query) ||
+                      String(q.questionNumber).includes(query) ||
+                      q.correctAnswer.toLowerCase().includes(query)
+                    );
+                  }
+                  return true;
+                })
+                .map((q) => {
+                  const isInteger = q.questionType === "integer";
+                  return (
+                    <div
+                      key={q.questionNumber}
+                      className={`p-4 bg-white border-2 rounded-xl transition space-y-3 ${
+                        q.isBonus
+                          ? "border-amber-400 bg-amber-50/40"
+                          : q.correctAnswer
+                          ? "border-slate-200 hover:border-slate-300"
+                          : "border-red-300 bg-red-50/20"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="w-7 h-7 rounded-md bg-slate-900 text-white font-black text-xs flex items-center justify-center">
+                            Q{q.questionNumber}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                              isInteger
+                                ? "bg-purple-50 text-purple-700 border-purple-200"
+                                : "bg-blue-50 text-blue-700 border-blue-200"
+                            }`}
+                          >
+                            {isInteger ? "Integer / Numerical" : "Multiple Choice (MCQ)"}
+                          </span>
+                          {q.isBonus && (
+                            <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-500 text-white flex items-center gap-1 shadow-2xs">
+                              <Sparkles className="w-3 h-3" />
+                              <span>Bonus / Dropped (+{akPosMarks} to All)</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Bonus / Drop toggle button */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAkQuestions((prev) =>
+                              prev.map((item) =>
+                                item.questionNumber === q.questionNumber
+                                  ? { ...item, isBonus: !item.isBonus }
+                                  : item
+                              )
+                            );
+                          }}
+                          className={`px-2.5 py-1 text-xs font-bold rounded border transition cursor-pointer flex items-center gap-1 ${
+                            q.isBonus
+                              ? "bg-amber-600 hover:bg-amber-700 text-white border-amber-600"
+                              : "bg-white hover:bg-amber-50 text-amber-800 border-amber-300"
+                          }`}
+                          title="If this question was invalid/disputed, mark as Bonus so all students get full marks"
+                        >
+                          <Award className="w-3.5 h-3.5" />
+                          <span>{q.isBonus ? "Bonus Active" : "Declare Bonus"}</span>
+                        </button>
+                      </div>
+
+                      {/* Question Text & Image */}
+                      <div className="text-xs sm:text-sm text-slate-800 font-medium leading-relaxed">
+                        {q.questionText || <span className="text-slate-400 italic">No question text</span>}
+                      </div>
+
+                      {q.imageUrl && (
+                        <div className="p-2 bg-slate-100 rounded-lg border border-slate-200 inline-block max-w-sm">
+                          <img
+                            src={q.imageUrl}
+                            alt={`Q${q.questionNumber} Diagram`}
+                            className="max-h-36 object-contain rounded"
+                          />
+                        </div>
+                      )}
+
+                      {/* Answer Key Editor */}
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs font-bold text-slate-700">Correct Answer:</span>
+
+                          {!isInteger ? (
+                            /* MCQ Options A, B, C, D */
+                            <div className="flex items-center gap-1.5">
+                              {(["A", "B", "C", "D"] as const).map((opt) => {
+                                const isSelected = q.correctAnswer === opt;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() => {
+                                      setAkQuestions((prev) =>
+                                        prev.map((item) =>
+                                          item.questionNumber === q.questionNumber
+                                            ? { ...item, correctAnswer: opt }
+                                            : item
+                                        )
+                                      );
+                                    }}
+                                    className={`w-9 h-8 rounded-lg font-black text-xs transition cursor-pointer border flex items-center justify-center ${
+                                      isSelected
+                                        ? "bg-emerald-600 text-white border-emerald-600 shadow-xs ring-2 ring-emerald-300"
+                                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100 hover:border-slate-400"
+                                    }`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            /* Integer Input */
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={q.correctAnswer}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAkQuestions((prev) =>
+                                    prev.map((item) =>
+                                      item.questionNumber === q.questionNumber
+                                        ? { ...item, correctAnswer: val }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                placeholder="e.g. 5 or -12.5"
+                                className="w-32 px-3 py-1.5 bg-white border-2 border-slate-300 focus:border-purple-500 rounded font-mono font-bold text-sm text-purple-900 outline-none"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Options preview for MCQ */}
+                        {!isInteger && q.options && (
+                          <div className="text-[11px] text-slate-500 flex flex-wrap gap-2">
+                            {Object.entries(q.options).map(([k, v]) => (
+                              <span
+                                key={k}
+                                className={`px-2 py-0.5 rounded ${
+                                  q.correctAnswer === k
+                                    ? "bg-emerald-100 text-emerald-900 font-bold border border-emerald-300"
+                                    : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {k}: {v ? String(v).slice(0, 25) : "—"}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+              <div className="text-xs text-slate-600 font-medium">
+                Answered Keys:{" "}
+                <strong className="text-emerald-700">
+                  {akQuestions.filter((q) => q.correctAnswer || q.isBonus).length}
+                </strong>{" "}
+                / {akQuestions.length} questions •{" "}
+                <span className="text-amber-700 font-bold">
+                  {akQuestions.filter((q) => q.isBonus).length} Bonus
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => !akSaving && setAkModalTest(null)}
+                  disabled={akSaving}
+                  className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs rounded-lg cursor-pointer transition"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveAnswerKeyAndRecheck}
+                  disabled={akSaving}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black text-xs rounded-lg shadow-sm cursor-pointer transition flex items-center gap-2 disabled:opacity-60"
+                >
+                  {akSaving ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Re-scoring Submissions...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      <span>
+                        Save Key & Re-evaluate Results ({results.filter((r) => r.testId === akModalTest.id).length})
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* RECHECK & SCORE RE-EVALUATION SUMMARY REPORT MODAL */}
+      {/* ==================================================== */}
+      {recheckSummaryModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in zoom-in-95 duration-150">
+          <div className="w-full max-w-3xl bg-white border border-slate-300 rounded-xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
+            {/* Report Header */}
+            <div className="px-5 py-4 bg-emerald-600 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                  <CheckCircle className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-black leading-snug">
+                    Test Submissions Rechecked & Evaluated!
+                  </h3>
+                  <p className="text-xs text-emerald-100 font-medium">
+                    {recheckSummaryModal.testTitle} • {recheckSummaryModal.recheckedCount} student submission(s) re-evaluated
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRecheckSummaryModal(null)}
+                className="text-white/80 hover:text-white p-1.5 rounded hover:bg-white/10 cursor-pointer transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Score Delta Summary Stats */}
+            <div className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-3 text-center shrink-0">
+              <div className="p-2.5 bg-white border border-slate-200 rounded-lg shadow-2xs">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Submissions</div>
+                <div className="text-lg font-black text-slate-900">{recheckSummaryModal.recheckedCount}</div>
+              </div>
+
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg shadow-2xs">
+                <div className="text-[11px] font-bold text-emerald-700 uppercase flex items-center justify-center gap-1">
+                  <TrendingUp className="w-3 h-3" />
+                  <span>Score Increased</span>
+                </div>
+                <div className="text-lg font-black text-emerald-800">
+                  {recheckSummaryModal.changes.filter((c) => c.scoreDelta > 0).length}
+                </div>
+              </div>
+
+              <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg shadow-2xs">
+                <div className="text-[11px] font-bold text-red-700 uppercase flex items-center justify-center gap-1">
+                  <TrendingDown className="w-3 h-3" />
+                  <span>Score Decreased</span>
+                </div>
+                <div className="text-lg font-black text-red-800">
+                  {recheckSummaryModal.changes.filter((c) => c.scoreDelta < 0).length}
+                </div>
+              </div>
+            </div>
+
+            {/* Student Comparison List */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-2.5">
+              {recheckSummaryModal.changes.length === 0 ? (
+                <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                  <p className="text-sm font-bold text-slate-800">No Student Submissions Found</p>
+                  <p className="text-xs text-slate-500 font-medium">
+                    The answer key was updated for all future student attempts.
+                  </p>
+                </div>
+              ) : (
+                recheckSummaryModal.changes.map((c) => (
+                  <div
+                    key={c.studentId}
+                    className="p-3.5 bg-white border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-300 transition"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-sm text-slate-900">{c.studentName}</span>
+                        <span className="font-mono text-xs text-slate-600">({c.studentCustomId})</span>
+                        <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                          {c.batchName}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 font-medium">
+                        Accuracy: {c.oldAccuracy}% ➔ <strong className="text-slate-800">{c.newAccuracy}%</strong> •
+                        Percentage: {c.oldPercentage}% ➔ <strong className="text-slate-800">{c.newPercentage}%</strong>
+                      </div>
+                    </div>
+
+                    {/* Score comparison pill */}
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <div className="text-xs text-slate-500 font-medium">Score</div>
+                        <div className="font-mono font-black text-sm text-slate-800">
+                          <span className="line-through text-slate-400 mr-1.5">{c.oldScore}</span>
+                          <span className="text-slate-950 font-bold">{c.newScore}</span>
+                        </div>
+                      </div>
+
+                      <div
+                        className={`px-3 py-1.5 rounded-lg font-black text-xs flex items-center gap-1 shrink-0 ${
+                          c.scoreDelta > 0
+                            ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
+                            : c.scoreDelta < 0
+                            ? "bg-red-100 text-red-900 border border-red-300"
+                            : "bg-slate-100 text-slate-700 border border-slate-200"
+                        }`}
+                      >
+                        {c.scoreDelta > 0 ? (
+                          <>
+                            <ArrowUp className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>+{c.scoreDelta} Marks</span>
+                          </>
+                        ) : c.scoreDelta < 0 ? (
+                          <>
+                            <ArrowDown className="w-3.5 h-3.5 text-red-700" />
+                            <span>{c.scoreDelta} Marks</span>
+                          </>
+                        ) : (
+                          <>
+                            <Minus className="w-3.5 h-3.5 text-slate-400" />
+                            <span>No Change</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setRecheckSummaryModal(null)}
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg shadow-sm cursor-pointer transition"
+              >
+                Close Report
               </button>
             </div>
           </div>
