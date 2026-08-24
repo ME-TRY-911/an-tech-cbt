@@ -228,7 +228,7 @@ function authenticateAdmin(req: express.Request, res: express.Response, next: ex
   }
 
   if (!session || session.role !== "admin") {
-    return res.status(401).json({ error: "Admin session expired or invalid. Please log in again with ID: ADMIN and Password: 786786" });
+    return res.status(401).json({ error: "Admin session expired or invalid. Please log in again." });
   }
   (req as any).adminSession = session;
   next();
@@ -351,7 +351,7 @@ app.post("/api/auth/admin-login", (req, res) => {
     });
   }
 
-  return res.status(401).json({ error: "Invalid Administrator credentials. Please enter ID: ADMIN and Password: 786786" });
+  return res.status(401).json({ error: "Invalid administrator credentials. Please try again." });
 });
 
 // Get current logged-in user profile
