@@ -1,4 +1,4 @@
-import { AuthSession, Batch, Student, Test, TestResult, LeaderboardEntry } from "../types";
+import { AuthSession, Batch, Student, Test, TestResult, LeaderboardEntry, StudyMaterial, RecheckResultSummary } from "../types";
 
 const TOKEN_KEY = "mentors_cbt_token";
 const SESSION_KEY = "mentors_cbt_session";
@@ -175,6 +175,26 @@ export const api = {
   deleteTest: (id: string): Promise<{ success: boolean; message: string }> =>
     fetchWithAuth(`/api/admin/tests/${id}`, { method: "DELETE" }),
 
+  correctAnswerKeyAndRecheck: (
+    id: string,
+    payload: {
+      answerKeys?: Record<number, string>;
+      bonusQuestions?: number[];
+      positiveMarks?: number;
+      negativeMarks?: number;
+      unattemptedMarks?: number;
+    }
+  ): Promise<{ success: boolean; message: string; test: Test; recheckSummary: RecheckResultSummary }> =>
+    fetchWithAuth(`/api/admin/tests/${id}/answer-key-correction`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  recheckTestResults: (id: string): Promise<RecheckResultSummary> =>
+    fetchWithAuth(`/api/admin/tests/${id}/recheck-results`, {
+      method: "POST",
+    }),
+
   extractQuestionsAI: (payload: {
     documentText?: string;
     documentBase64?: string;
@@ -218,4 +238,33 @@ export const api = {
     fetchWithAuth("/api/admin/firebase-sync", {
       method: "POST",
     }),
+
+  // Study Materials & Documents (PDF / Images)
+  getAdminMaterials: (batchId?: string): Promise<StudyMaterial[]> => {
+    const query = batchId && batchId !== "ALL" ? `?batchId=${encodeURIComponent(batchId)}` : "";
+    return fetchWithAuth(`/api/admin/materials${query}`);
+  },
+
+  createMaterial: (payload: {
+    title: string;
+    description?: string;
+    batchId: string;
+    category?: string;
+    fileType: "pdf" | "image" | "document";
+    fileName: string;
+    fileSize?: string;
+    fileUrl: string;
+  }): Promise<StudyMaterial> =>
+    fetchWithAuth("/api/admin/materials", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMaterial: (id: string): Promise<{ success: boolean; message: string }> =>
+    fetchWithAuth(`/api/admin/materials/${id}`, {
+      method: "DELETE",
+    }),
+
+  getStudentMaterials: (): Promise<StudyMaterial[]> =>
+    fetchWithAuth("/api/student/materials"),
 };
