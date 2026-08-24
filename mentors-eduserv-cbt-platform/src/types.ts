@@ -39,6 +39,7 @@ export interface Question {
   correctAnswer: string; // 'A' | 'B' | 'C' | 'D' | '' for MCQ, or integer/numerical string like "5", "12", "-4", "3.14"
   solution?: string;
   imageUrl?: string; // Question diagram image URL or data URI
+  isBonus?: boolean; // If true, question was dropped/declared bonus and full positive marks are awarded to all students
 }
 
 export interface Test {
@@ -97,6 +98,30 @@ export interface QuestionResultAnalysis {
   isAttempted: boolean;
   marksAwarded: number;
   solution?: string;
+  isBonus?: boolean;
+}
+
+export interface StudentScoreChange {
+  studentId: string;
+  studentCustomId: string;
+  studentName: string;
+  batchName: string;
+  oldScore: number;
+  newScore: number;
+  oldAccuracy: number;
+  newAccuracy: number;
+  oldPercentage: number;
+  newPercentage: number;
+  scoreDelta: number;
+}
+
+export interface RecheckResultSummary {
+  success: boolean;
+  testId: string;
+  testTitle: string;
+  recheckedCount: number;
+  changes: StudentScoreChange[];
+  message: string;
 }
 
 export interface TestResult {
@@ -144,6 +169,21 @@ export interface LeaderboardEntry {
   isCurrentStudent?: boolean;
 }
 
+export interface StudyMaterial {
+  id: string;
+  title: string;
+  description?: string;
+  batchId: string; // specific batchId or "ALL" for all batches
+  batchName?: string;
+  category: 'Notes' | 'Assignment' | 'Formula Sheet' | 'Question Paper PDF' | 'Solution PDF' | 'Diagram / Image' | 'Other';
+  fileType: 'pdf' | 'image' | 'document';
+  fileName: string;
+  fileSize?: string;
+  fileUrl: string; // Base64 data URI or URL
+  uploadedBy?: string;
+  createdAt: string;
+}
+
 export interface AuthSession {
   token: string;
   role: 'student' | 'admin';
@@ -156,3 +196,4 @@ export interface AuthSession {
     username?: string;
   };
 }
+
