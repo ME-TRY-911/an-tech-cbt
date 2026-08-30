@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Trophy, Medal, ArrowLeft, Clock, Target, AlertCircle } from "lucide-react";
+import { Trophy, Medal, ArrowLeft, Clock, Target, AlertCircle, Lock, Hourglass, RefreshCw } from "lucide-react";
 import { api } from "../../lib/api";
 import { LeaderboardEntry } from "../../types";
 
@@ -13,26 +13,57 @@ export const BatchLeaderboard: React.FC<BatchLeaderboardProps> = ({ testId, onBa
     testTitle: string;
     batchName: string;
     totalStudents: number;
+    isLocked?: boolean;
+    resultReleaseTime?: string;
+    remainingReleaseSeconds?: number;
+    message?: string;
     leaderboard: LeaderboardEntry[];
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [remainingSec, setRemainingSec] = useState<number>(0);
+
+  const loadLeaderboard = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await api.getLeaderboard(testId);
+      setData(res);
+      if (res.isLocked && res.resultReleaseTime) {
+        const diff = Math.ceil((new Date(res.resultReleaseTime).getTime() - Date.now()) / 1000);
+        setRemainingSec(Math.max(0, diff));
+      }
+    } catch (err: any) {
+      setError(err.message || "Failed to load batch leaderboard");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    async function loadLeaderboard() {
-      try {
-        setLoading(true);
-        setError(null);
-        const res = await api.getLeaderboard(testId);
-        setData(res);
-      } catch (err: any) {
-        setError(err.message || "Failed to load batch leaderboard");
-      } finally {
-        setLoading(false);
-      }
-    }
     loadLeaderboard();
   }, [testId]);
+
+  useEffect(() => {
+    if (!data?.isLocked) return;
+    const timer = setInterval(() => {
+      setRemainingSec((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          loadLeaderboard();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [data?.isLocked]);
+
+  const formatCountdown = (totalSecs: number) => {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return `${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  };
 
   const formatTime = (secs: number) => {
     const mins = Math.floor(secs / 60);
@@ -72,7 +103,7 @@ export const BatchLeaderboard: React.FC<BatchLeaderboardProps> = ({ testId, onBa
   return (
     <div className="max-w-3xl mx-auto px-3 sm:px-6 py-6 sm:py-8 space-y-6">
       {/* Back Button */}
-      <div>
+      <div className="flex items-center justify-between">
         <button
           onClick={onBack}
           id="btn-leaderboard-back"
@@ -81,6 +112,17 @@ export const BatchLeaderboard: React.FC<BatchLeaderboardProps> = ({ testId, onBa
           <ArrowLeft className="w-4 h-4" />
           <span>Back</span>
         </button>
+
+        {data?.isLocked && (
+          <button
+            onClick={loadLeaderboard}
+            disabled={loading}
+            className="flex items-center gap-1.5 text-xs font-bold text-blue-700 bg-white border border-blue-200 px-3 py-1.5 rounded shadow-xs transition hover:bg-blue-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Check Release</span>
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -92,6 +134,30 @@ export const BatchLeaderboard: React.FC<BatchLeaderboardProps> = ({ testId, onBa
           <AlertCircle className="w-10 h-10 text-red-600 mx-auto mb-2" />
           <p className="text-sm font-bold text-slate-900">Leaderboard Unavailable</p>
           <p className="text-xs text-slate-500 mt-1">{error}</p>
+        </div>
+      ) : data?.isLocked ? (
+        <div className="p-8 bg-white border-2 border-slate-300 rounded-xl text-center shadow-xs space-y-4">
+          <div className="w-14 h-14 bg-amber-50 border border-amber-300 rounded-full flex items-center justify-center mx-auto text-amber-600">
+            <Hourglass className="w-7 h-7 animate-pulse" />
+          </div>
+          <div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-xs uppercase border border-amber-300 mb-2">
+              <Lock className="w-3 h-3" /> Batch Rank Hidden
+            </span>
+            <h2 className="text-lg font-black text-slate-900">{data.testTitle}</h2>
+            <p className="text-xs text-slate-600 max-w-md mx-auto mt-1">
+              Batch Leaderboard and rankings will be declared automatically once the test duration concludes.
+            </p>
+          </div>
+
+          <div className="bg-slate-900 text-white p-4 rounded-lg max-w-xs mx-auto">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1">
+              Unlocks in
+            </div>
+            <div className="text-2xl font-mono font-black text-amber-400">
+              {remainingSec > 0 ? formatCountdown(remainingSec) : "Unlocking..."}
+            </div>
+          </div>
         </div>
       ) : data ? (
         <div className="space-y-4">
