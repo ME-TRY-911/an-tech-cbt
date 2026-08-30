@@ -45,10 +45,18 @@ import {
   TrendingDown,
   Minus,
   Zap,
+  FileSpreadsheet,
+  Printer,
 } from "lucide-react";
 import { api } from "../../lib/api";
-import { Batch, Student, Test, StudyMaterial, RecheckResultSummary, Question } from "../../types";
+import { Batch, Student, Test, StudyMaterial, RecheckResultSummary, Question, TestResult } from "../../types";
 import { DocumentViewerModal } from "../common/DocumentViewerModal";
+import { SubjectWiseAccuracy } from "../common/SubjectWiseAccuracy";
+import {
+  exportResultToExcel,
+  exportBatchResultsToExcel,
+  printScorecardPDF,
+} from "../../lib/exportUtils";
 
 type AdminTab = "create-test" | "tests" | "students" | "batches" | "results" | "materials";
 
@@ -2518,6 +2526,26 @@ D. Acceleration`);
                   );
                 })()
               )}
+
+              {/* Export Filtered Results to Excel */}
+              {filteredResults.length > 0 && (
+                <button
+                  onClick={() => {
+                    const testTitle = selectedResultTest
+                      ? tests.find((t) => t.id === selectedResultTest)?.title || "Assessment"
+                      : "All_Tests";
+                    const batchName = selectedResultBatch
+                      ? batches.find((b) => b.id === selectedResultBatch)?.name || "All_Batches"
+                      : "All_Batches";
+                    exportBatchResultsToExcel(testTitle, batchName, filteredResults);
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded flex items-center gap-1.5 cursor-pointer transition shadow-xs font-bold"
+                  title="Export all visible student scores to Microsoft Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Export Excel ({filteredResults.length})</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3015,44 +3043,90 @@ D. Acceleration`);
 
       {/* Result Detail Modal */}
       {selectedResultDetail && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white border border-slate-300 rounded-lg p-6 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-3xl bg-white border border-slate-300 rounded-xl p-5 sm:p-6 shadow-xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
               <div>
-                <h3 className="font-black text-base text-slate-900">{selectedResultDetail.studentName}</h3>
-                <p className="text-xs text-slate-600 font-medium">
-                  {selectedResultDetail.testTitle} • Score: {selectedResultDetail.score} / {selectedResultDetail.maxMarks}
+                <div className="flex items-center gap-2">
+                  <h3 className="font-black text-base sm:text-lg text-slate-900">
+                    {selectedResultDetail.studentName}
+                  </h3>
+                  <span className="font-mono text-xs text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                    {selectedResultDetail.studentCustomId}
+                  </span>
+                  <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                    {selectedResultDetail.batchName}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  {selectedResultDetail.testTitle} • Score:{" "}
+                  <strong className="text-emerald-700 font-bold">{selectedResultDetail.score}</strong> / {selectedResultDetail.maxMarks} •
+                  Accuracy: <strong className="text-blue-700 font-bold">{selectedResultDetail.accuracy}%</strong>
                 </p>
               </div>
-              <button
-                onClick={() => setSelectedResultDetail(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => exportResultToExcel(selectedResultDetail)}
+                  className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-lg flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                  title="Download Student Scorecard as Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Excel (.xlsx)</span>
+                </button>
+
+                <button
+                  onClick={() => printScorecardPDF(selectedResultDetail)}
+                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 font-bold text-xs rounded-lg flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                  title="Print / Save Scorecard as PDF"
+                >
+                  <Printer className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Print PDF</span>
+                </button>
+
+                <button
+                  onClick={() => setSelectedResultDetail(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-3 overflow-y-auto pr-1 flex-1">
-              {(selectedResultDetail.questionAnalysis || []).map((q: any) => (
-                <div key={q.questionNumber} className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-black text-slate-900 bg-slate-200 px-2 py-0.5 rounded">Q{q.questionNumber}</span>
-                    <span className={`font-bold ${q.isCorrect ? "text-emerald-700" : q.isAttempted ? "text-red-700" : "text-slate-600"}`}>
-                      {q.isCorrect ? "✓ Correct (+4)" : q.isAttempted ? "✗ Wrong (-1)" : "Not Attempted (0)"}
-                    </span>
-                  </div>
-                  <div className="text-slate-800 font-medium">{q.questionText}</div>
-                  <div className="flex gap-4 text-slate-600 font-mono font-medium">
-                    <span>Student Answer: <strong className="text-slate-900">{q.studentAnswer || "—"}</strong></span>
-                    <span>Correct Answer: <strong className="text-emerald-700">{q.correctAnswer}</strong></span>
-                  </div>
-                  {q.solution && (
-                    <div className="p-2 bg-white rounded text-slate-700 border border-slate-200 font-medium">
-                      Solution: {q.solution}
+            <div className="space-y-4 overflow-y-auto pr-1 flex-1">
+              {/* Subject-Wise Accuracy Component */}
+              <SubjectWiseAccuracy result={selectedResultDetail} />
+
+              <div className="pt-2">
+                <h4 className="text-sm font-black text-slate-900 mb-3 border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
+                  <BookOpen className="w-4 h-4 text-blue-600" />
+                  <span>Question-by-Question Evaluation ({selectedResultDetail.questionAnalysis?.length || 0} Questions)</span>
+                </h4>
+
+                <div className="space-y-3">
+                  {(selectedResultDetail.questionAnalysis || []).map((q: any) => (
+                    <div key={q.questionNumber} className="p-3.5 bg-slate-50 rounded-lg border border-slate-200 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-slate-900 bg-slate-200 px-2 py-0.5 rounded">Q{q.questionNumber}</span>
+                        <span className={`font-bold ${q.isCorrect ? "text-emerald-700" : q.isAttempted ? "text-red-700" : "text-slate-600"}`}>
+                          {q.isBonus ? "★ Bonus (+Awarded)" : q.isCorrect ? "✓ Correct (+4)" : q.isAttempted ? "✗ Wrong (-1)" : "Not Attempted (0)"}
+                        </span>
+                      </div>
+                      <div className="text-slate-800 font-medium leading-relaxed">{q.questionText}</div>
+                      <div className="flex flex-wrap gap-4 text-slate-600 font-mono font-medium bg-white p-2 rounded border border-slate-200">
+                        <span>Student Answer: <strong className="text-slate-900">{q.studentAnswer || "—"}</strong></span>
+                        <span>Correct Answer: <strong className="text-emerald-700 font-bold">{q.correctAnswer}</strong></span>
+                        <span>Marks Awarded: <strong className={q.marksAwarded > 0 ? "text-emerald-700" : q.marksAwarded < 0 ? "text-red-700" : "text-slate-600"}>{q.marksAwarded} M</strong></span>
+                      </div>
+                      {q.solution && (
+                        <div className="p-2.5 bg-blue-50/50 rounded text-slate-700 border border-blue-200 font-medium">
+                          <strong className="text-blue-900">Solution:</strong> {q.solution}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  ))}
                 </div>
-              ))}
+              </div>
             </div>
           </div>
         </div>
