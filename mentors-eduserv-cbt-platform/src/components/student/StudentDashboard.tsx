@@ -20,10 +20,12 @@ import {
   RefreshCw,
   Lock,
   Hourglass,
+  FileSpreadsheet,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { AuthSession, StudyMaterial } from "../../types";
 import { DocumentViewerModal } from "../common/DocumentViewerModal";
+import { exportResultToExcel } from "../../lib/exportUtils";
 
 interface StudentDashboardProps {
   session: AuthSession;
@@ -423,6 +425,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        {!isLocked && (
+                          <button
+                            onClick={() => exportResultToExcel(res)}
+                            title="Download Scorecard (.xlsx)"
+                            className="px-2.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-lg border border-emerald-300 transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="hidden sm:inline">Excel</span>
+                          </button>
+                        )}
                         <button
                           onClick={() => onViewResult(res.id)}
                           id={`btn-view-result-${res.id}`}
