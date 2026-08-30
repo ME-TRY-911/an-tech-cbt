@@ -104,6 +104,10 @@ export const api = {
     testTitle: string;
     batchName: string;
     totalStudents: number;
+    isLocked?: boolean;
+    resultReleaseTime?: string;
+    remainingReleaseSeconds?: number;
+    message?: string;
     leaderboard: LeaderboardEntry[];
   }> =>
     fetchWithAuth(`/api/student/tests/${testId}/leaderboard`),
@@ -192,6 +196,11 @@ export const api = {
 
   recheckTestResults: (id: string): Promise<RecheckResultSummary> =>
     fetchWithAuth(`/api/admin/tests/${id}/recheck-results`, {
+      method: "POST",
+    }),
+
+  releaseTestResultsEarly: (id: string): Promise<{ success: boolean; message: string; test: Test }> =>
+    fetchWithAuth(`/api/admin/tests/${id}/release-results`, {
       method: "POST",
     }),
 
