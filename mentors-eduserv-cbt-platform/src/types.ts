@@ -23,6 +23,7 @@ export interface Question {
   id: string;
   questionNumber: number;
   questionText: string;
+  subject?: string; // e.g. "Physics", "Chemistry", "Mathematics", "Biology"
   questionType?: 'mcq' | 'integer'; // 'mcq' (options A-D) or 'integer' (numerical value)
   options: {
     A: string;
@@ -81,6 +82,7 @@ export interface TestAttempt {
 export interface QuestionResultAnalysis {
   questionNumber: number;
   questionText: string;
+  subject?: string;
   questionType?: 'mcq' | 'integer';
   options: {
     A: string;
