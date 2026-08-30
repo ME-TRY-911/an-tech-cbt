@@ -73,6 +73,8 @@ interface DatabaseSchema {
     }>;
     status: "draft" | "published" | "archived";
     enableLeaderboard: boolean;
+    resultDeclarationMode?: "after_duration" | "immediate";
+    resultsReleasedManually?: boolean;
     totalMarks: number;
     createdAt: string;
     publishedAt?: string;
@@ -86,6 +88,7 @@ interface DatabaseSchema {
     startTime: string;
     durationMinutes: number;
     endTime?: string;
+    resultReleaseTime?: string;
     status: "in_progress" | "completed";
     answers: Record<number, string>;
     markedForReview: number[];
@@ -116,6 +119,7 @@ interface DatabaseSchema {
     accuracy: number;
     timeTakenSec: number;
     submittedAt: string;
+    resultReleaseTime?: string;
     enableLeaderboard: boolean;
     questionAnalysis: Array<{
       questionNumber: number;
@@ -1159,6 +1163,7 @@ app.post("/api/admin/tests", authenticateAdmin, (req, res) => {
     unattemptedMarks,
     questions,
     enableLeaderboard,
+    resultDeclarationMode,
     status,
   } = req.body;
 
@@ -1220,6 +1225,8 @@ app.post("/api/admin/tests", authenticateAdmin, (req, res) => {
     }),
     status: (status === "published" ? "published" : "draft") as "draft" | "published",
     enableLeaderboard: enableLeaderboard !== false,
+    resultDeclarationMode: resultDeclarationMode === "immediate" ? ("immediate" as const) : ("after_duration" as const),
+    resultsReleasedManually: false,
     totalMarks: totalM,
     createdAt: new Date().toISOString(),
     publishedAt: status === "published" ? new Date().toISOString() : undefined,
@@ -1407,6 +1414,8 @@ app.put("/api/admin/tests/:id", authenticateAdmin, (req, res) => {
     unattemptedMarks,
     questions,
     enableLeaderboard,
+    resultDeclarationMode,
+    resultsReleasedManually,
     status,
   } = req.body;
 
@@ -1424,6 +1433,12 @@ app.put("/api/admin/tests/:id", authenticateAdmin, (req, res) => {
   if (negativeMarks !== undefined) db.tests[index].negativeMarks = Number(negativeMarks);
   if (unattemptedMarks !== undefined) db.tests[index].unattemptedMarks = Number(unattemptedMarks);
   if (enableLeaderboard !== undefined) db.tests[index].enableLeaderboard = Boolean(enableLeaderboard);
+  if (resultDeclarationMode !== undefined) {
+    db.tests[index].resultDeclarationMode = resultDeclarationMode === "immediate" ? "immediate" : "after_duration";
+  }
+  if (resultsReleasedManually !== undefined) {
+    db.tests[index].resultsReleasedManually = Boolean(resultsReleasedManually);
+  }
   if (status) db.tests[index].status = status;
 
   if (questions && Array.isArray(questions)) {
@@ -1545,6 +1560,25 @@ app.post("/api/admin/tests/:id/recheck-results", authenticateAdmin, (req, res) =
 
   const recheckSummary = recalculateTestResults(db, id);
   res.json(recheckSummary || { success: true, recheckedCount: 0, changes: [], message: "No submissions found to recheck." });
+});
+
+// Admin: Manually unlock and release all student results immediately for a test
+app.post("/api/admin/tests/:id/release-results", authenticateAdmin, (req, res) => {
+  const { id } = req.params;
+  const db = readDb();
+  const test = db.tests.find((t) => t.id === id);
+  if (!test) {
+    return res.status(404).json({ error: "Test not found" });
+  }
+
+  test.resultsReleasedManually = true;
+  writeDb(db);
+
+  res.json({
+    success: true,
+    message: "Results and solutions have been immediately declared for all students!",
+    test,
+  });
 });
 
 app.post("/api/admin/tests/:id/publish", authenticateAdmin, (req, res) => {
@@ -1682,6 +1716,38 @@ app.get("/api/admin/results", authenticateAdmin, (req, res) => {
 // STUDENT: TEST DASHBOARD & CBT ATTEMPTS
 // ==========================================
 
+// Helper: Compute expected release timestamp for student result
+function computeResultReleaseTime(test: any, attemptOrResult: any): string {
+  if (attemptOrResult?.resultReleaseTime) return attemptOrResult.resultReleaseTime;
+  if (attemptOrResult?.startTime) {
+    const dur = test?.durationMinutes || 60;
+    return new Date(new Date(attemptOrResult.startTime).getTime() + dur * 60 * 1000).toISOString();
+  }
+  if (attemptOrResult?.submittedAt) {
+    const timeTakenSec = attemptOrResult.timeTakenSec || 0;
+    const durSec = (test?.durationMinutes || 60) * 60;
+    const remainingSec = Math.max(0, durSec - timeTakenSec);
+    return new Date(new Date(attemptOrResult.submittedAt).getTime() + remainingSec * 1000).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+// Helper: Determine if result is locked until test duration ends
+function isResultLocked(test: any, attemptOrResult: any): boolean {
+  if (!test) return false;
+  // If admin manually unlocked results for this test, grant access immediately!
+  if (test.resultsReleasedManually === true) return false;
+  // If test was explicitly configured for immediate result declaration
+  if (test.resultDeclarationMode === "immediate") return false;
+
+  // By default (or 'after_duration'): Result is locked until test duration concludes!
+  const releaseIso = computeResultReleaseTime(test, attemptOrResult);
+  const releaseTimeMs = new Date(releaseIso).getTime();
+  if (isNaN(releaseTimeMs)) return false;
+
+  return Date.now() < releaseTimeMs;
+}
+
 // Get available tests for student's batch
 app.get("/api/student/tests", authenticateStudent, (req, res) => {
   const session = (req as any).studentSession;
@@ -1698,6 +1764,10 @@ app.get("/api/student/tests", authenticateStudent, (req, res) => {
         (a) => a.testId === t.id && a.studentId === session.id && a.status === "in_progress"
       );
 
+      const isLocked = studentResult ? isResultLocked(t, studentResult) : false;
+      const releaseIso = studentResult ? computeResultReleaseTime(t, studentResult) : undefined;
+      const remainingReleaseSec = releaseIso ? Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000)) : 0;
+
       return {
         id: t.id,
         title: t.title,
@@ -1709,6 +1779,9 @@ app.get("/api/student/tests", authenticateStudent, (req, res) => {
         totalMarks: t.totalMarks,
         isCompleted: Boolean(studentResult),
         resultId: studentResult ? studentResult.id : null,
+        isResultLocked: isLocked,
+        resultReleaseTime: releaseIso,
+        remainingReleaseSeconds: remainingReleaseSec,
         hasActiveAttempt: Boolean(activeAttempt),
         attemptId: activeAttempt ? activeAttempt.id : null,
       };
@@ -1796,6 +1869,7 @@ app.post("/api/student/tests/:testId/start", authenticateStudent, (req, res) => 
 
   const now = new Date();
   if (!attempt) {
+    const releaseTimeIso = new Date(now.getTime() + (test.durationMinutes || 60) * 60 * 1000).toISOString();
     attempt = {
       id: "att_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex"),
       testId: test.id,
@@ -1804,6 +1878,7 @@ app.post("/api/student/tests/:testId/start", authenticateStudent, (req, res) => 
       batchId: session.batchId,
       startTime: now.toISOString(),
       durationMinutes: test.durationMinutes,
+      resultReleaseTime: releaseTimeIso,
       status: "in_progress",
       answers: {},
       markedForReview: [],
@@ -1890,15 +1965,42 @@ app.post("/api/student/attempts/:attemptId/submit", authenticateStudent, (req, r
     return res.status(404).json({ error: "Attempt not found" });
   }
 
-  // If already submitted, return existing result
-  const existingResult = db.results.find((r) => r.attemptId === attemptId);
-  if (existingResult) {
-    return res.json(existingResult);
-  }
-
   const test = db.tests.find((t) => t.id === attempt.testId);
   if (!test) {
     return res.status(404).json({ error: "Associated test not found" });
+  }
+
+  // If already submitted, return existing result (with lock checking)
+  const existingResult = db.results.find((r) => r.attemptId === attemptId);
+  if (existingResult) {
+    const locked = isResultLocked(test, existingResult);
+    const releaseIso = computeResultReleaseTime(test, existingResult);
+    const remainingSec = Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000));
+    if (locked) {
+      return res.json({
+        id: existingResult.id,
+        attemptId: existingResult.attemptId,
+        testId: existingResult.testId,
+        testTitle: existingResult.testTitle,
+        subject: existingResult.subject,
+        studentId: existingResult.studentId,
+        studentCustomId: existingResult.studentCustomId,
+        studentName: existingResult.studentName,
+        batchId: existingResult.batchId,
+        batchName: existingResult.batchName,
+        totalQuestions: existingResult.totalQuestions,
+        attempted: existingResult.attempted,
+        unattempted: existingResult.unattempted,
+        timeTakenSec: existingResult.timeTakenSec,
+        submittedAt: existingResult.submittedAt,
+        enableLeaderboard: existingResult.enableLeaderboard,
+        isLocked: true,
+        resultReleaseTime: releaseIso,
+        remainingReleaseSeconds: remainingSec,
+        message: "Your test has been submitted successfully! Result, scorecard, solutions, and ranks will unlock once the test duration ends.",
+      });
+    }
+    return res.json({ ...existingResult, isLocked: false, resultReleaseTime: releaseIso, remainingReleaseSeconds: 0 });
   }
 
   const student = db.students.find((s) => s.id === session.id);
@@ -1980,10 +2082,12 @@ app.post("/api/student/attempts/:attemptId/submit", authenticateStudent, (req, r
 
   const startEpoch = new Date(attempt.startTime).getTime();
   const timeTakenSec = Math.max(1, Math.min(test.durationMinutes * 60, Math.floor((Date.now() - startEpoch) / 1000)));
+  const releaseIso = computeResultReleaseTime(test, attempt);
 
   attempt.status = "completed";
   attempt.endTime = new Date().toISOString();
   attempt.answers = answersMap;
+  attempt.resultReleaseTime = releaseIso;
 
   const newResult = {
     id: "res_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex"),
@@ -2010,6 +2114,7 @@ app.post("/api/student/attempts/:attemptId/submit", authenticateStudent, (req, r
     accuracy,
     timeTakenSec,
     submittedAt: new Date().toISOString(),
+    resultReleaseTime: releaseIso,
     enableLeaderboard: test.enableLeaderboard,
     questionAnalysis,
   };
@@ -2027,9 +2132,39 @@ app.post("/api/student/attempts/:attemptId/submit", authenticateStudent, (req, r
     });
 
   const rank = batchResults.findIndex((r) => r.id === newResult.id) + 1;
+  const locked = isResultLocked(test, newResult);
+  const remainingSec = Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000));
+
+  if (locked) {
+    return res.status(201).json({
+      id: newResult.id,
+      attemptId: newResult.attemptId,
+      testId: newResult.testId,
+      testTitle: newResult.testTitle,
+      subject: newResult.subject,
+      studentId: newResult.studentId,
+      studentCustomId: newResult.studentCustomId,
+      studentName: newResult.studentName,
+      batchId: newResult.batchId,
+      batchName: newResult.batchName,
+      totalQuestions: newResult.totalQuestions,
+      attempted: newResult.attempted,
+      unattempted: newResult.unattempted,
+      timeTakenSec: newResult.timeTakenSec,
+      submittedAt: newResult.submittedAt,
+      enableLeaderboard: newResult.enableLeaderboard,
+      isLocked: true,
+      resultReleaseTime: releaseIso,
+      remainingReleaseSeconds: remainingSec,
+      message: "Test submitted successfully! Complete scorecard, solution key, and rankings will be declared after test time has ended.",
+    });
+  }
 
   res.status(201).json({
     ...newResult,
+    isLocked: false,
+    resultReleaseTime: releaseIso,
+    remainingReleaseSeconds: 0,
     rankInBatch: rank,
     totalStudentsInBatch: batchResults.length,
   });
@@ -2046,6 +2181,36 @@ app.get("/api/student/results/:resultId", authenticateStudent, (req, res) => {
     return res.status(404).json({ error: "Result not found" });
   }
 
+  const test = db.tests.find((t) => t.id === result.testId);
+  const releaseIso = computeResultReleaseTime(test, result);
+  const locked = isResultLocked(test, result);
+  const remainingSec = Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000));
+
+  if (locked) {
+    return res.json({
+      id: result.id,
+      attemptId: result.attemptId,
+      testId: result.testId,
+      testTitle: result.testTitle,
+      subject: result.subject,
+      studentId: result.studentId,
+      studentCustomId: result.studentCustomId,
+      studentName: result.studentName,
+      batchId: result.batchId,
+      batchName: result.batchName,
+      totalQuestions: result.totalQuestions,
+      attempted: result.attempted,
+      unattempted: result.unattempted,
+      timeTakenSec: result.timeTakenSec,
+      submittedAt: result.submittedAt,
+      enableLeaderboard: result.enableLeaderboard,
+      isLocked: true,
+      resultReleaseTime: releaseIso,
+      remainingReleaseSeconds: remainingSec,
+      message: "Your result and solutions will be declared automatically once the test duration concludes.",
+    });
+  }
+
   // Compute live rank in batch
   const batchResults = db.results
     .filter((r) => r.testId === result.testId && r.batchId === session.batchId)
@@ -2059,6 +2224,9 @@ app.get("/api/student/results/:resultId", authenticateStudent, (req, res) => {
 
   res.json({
     ...result,
+    isLocked: false,
+    resultReleaseTime: releaseIso,
+    remainingReleaseSeconds: 0,
     rankInBatch: rank,
     totalStudentsInBatch: batchResults.length,
   });
@@ -2077,6 +2245,25 @@ app.get("/api/student/tests/:testId/leaderboard", authenticateStudent, (req, res
 
   if (!test.enableLeaderboard) {
     return res.status(403).json({ error: "Leaderboard is disabled for this test" });
+  }
+
+  const batch = db.batches.find((b) => b.id === session.batchId);
+  const myResult = db.results.find((r) => r.testId === testId && r.studentId === session.id);
+  const releaseIso = myResult ? computeResultReleaseTime(test, myResult) : new Date().toISOString();
+  const locked = myResult ? isResultLocked(test, myResult) : (test.resultDeclarationMode !== "immediate" && !test.resultsReleasedManually);
+  const remainingSec = Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000));
+
+  if (locked) {
+    return res.json({
+      testTitle: test.title,
+      batchName: batch ? batch.name : "Batch",
+      totalStudents: 0,
+      isLocked: true,
+      resultReleaseTime: releaseIso,
+      remainingReleaseSeconds: remainingSec,
+      message: "Batch Rank and Leaderboard will be revealed once test duration concludes.",
+      leaderboard: [],
+    });
   }
 
   // STRICT BATCH ISOLATION: Only students in the SAME batch!
@@ -2102,12 +2289,11 @@ app.get("/api/student/tests/:testId/leaderboard", authenticateStudent, (req, res
     isCurrentStudent: r.studentId === session.id,
   }));
 
-  const batch = db.batches.find((b) => b.id === session.batchId);
-
   res.json({
     testTitle: test.title,
     batchName: batch ? batch.name : "Batch",
     totalStudents: leaderboard.length,
+    isLocked: false,
     leaderboard,
   });
 });
@@ -2119,17 +2305,43 @@ app.get("/api/student/my-results", authenticateStudent, (req, res) => {
 
   const myResults = db.results
     .filter((r) => r.studentId === session.id)
-    .map((r) => ({
-      id: r.id,
-      testId: r.testId,
-      testTitle: r.testTitle,
-      subject: r.subject,
-      score: r.score,
-      maxMarks: r.maxMarks,
-      percentage: r.percentage,
-      accuracy: r.accuracy,
-      submittedAt: r.submittedAt,
-    }))
+    .map((r) => {
+      const test = db.tests.find((t) => t.id === r.testId);
+      const releaseIso = computeResultReleaseTime(test, r);
+      const locked = isResultLocked(test, r);
+      const remainingSec = Math.max(0, Math.ceil((new Date(releaseIso).getTime() - Date.now()) / 1000));
+
+      if (locked) {
+        return {
+          id: r.id,
+          testId: r.testId,
+          testTitle: r.testTitle,
+          subject: r.subject,
+          totalQuestions: r.totalQuestions,
+          attempted: r.attempted,
+          unattempted: r.unattempted,
+          submittedAt: r.submittedAt,
+          isLocked: true,
+          resultReleaseTime: releaseIso,
+          remainingReleaseSeconds: remainingSec,
+        };
+      }
+
+      return {
+        id: r.id,
+        testId: r.testId,
+        testTitle: r.testTitle,
+        subject: r.subject,
+        score: r.score,
+        maxMarks: r.maxMarks,
+        percentage: r.percentage,
+        accuracy: r.accuracy,
+        submittedAt: r.submittedAt,
+        isLocked: false,
+        resultReleaseTime: releaseIso,
+        remainingReleaseSeconds: 0,
+      };
+    })
     .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
   res.json(myResults);
