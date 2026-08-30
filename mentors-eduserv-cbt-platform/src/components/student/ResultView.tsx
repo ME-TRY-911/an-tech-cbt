@@ -17,10 +17,21 @@ import {
   ShieldCheck,
   Calendar,
   AlertCircle,
+  Download,
+  FileSpreadsheet,
+  Printer,
+  Sparkles,
+  Layers,
 } from "lucide-react";
 import { TestResult } from "../../types";
 import { Logo } from "../Logo";
 import { api } from "../../lib/api";
+import { SubjectWiseAccuracy } from "../common/SubjectWiseAccuracy";
+import {
+  exportResultToExcel,
+  printScorecardPDF,
+  computeSubjectBreakdown,
+} from "../../lib/exportUtils";
 
 interface ResultViewProps {
   result: TestResult;
@@ -35,9 +46,11 @@ export const ResultView: React.FC<ResultViewProps> = ({
 }) => {
   const [result, setResult] = useState<TestResult>(initialResult);
   const [filter, setFilter] = useState<"all" | "correct" | "wrong" | "unattempted">("all");
+  const [subjectFilter, setSubjectFilter] = useState<string>("all");
   const [expandedSolutions, setExpandedSolutions] = useState<Record<number, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [downloadingExcel, setDownloadingExcel] = useState(false);
 
   // Remaining seconds countdown for locked result
   const [remainingSec, setRemainingSec] = useState<number>(() => {
@@ -262,37 +275,87 @@ export const ResultView: React.FC<ResultViewProps> = ({
   // VIEW: UNLOCKED FULL RESULT & SCORECARD
   // ==========================================
   const questionAnalysisList = result.questionAnalysis || [];
+  const subjectBreakdown = computeSubjectBreakdown(result);
+  const availableSubjects = subjectBreakdown.map((s) => s.subject);
 
   const filteredQuestions = questionAnalysisList.filter((q) => {
+    // Subject filter
+    if (subjectFilter !== "all") {
+      const qSub = q.subject || result.subject || "General";
+      if (!qSub.toLowerCase().includes(subjectFilter.toLowerCase())) {
+        return false;
+      }
+    }
+
     if (filter === "correct") return q.isCorrect;
     if (filter === "wrong") return q.isAttempted && !q.isCorrect;
     if (filter === "unattempted") return !q.isAttempted;
     return true;
   });
 
+  const handleDownloadExcel = () => {
+    setDownloadingExcel(true);
+    try {
+      exportResultToExcel(result);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setTimeout(() => setDownloadingExcel(false), 800);
+    }
+  };
+
+  const handlePrintPDF = () => {
+    printScorecardPDF(result);
+  };
+
   return (
     <div className="max-w-4xl mx-auto px-3 sm:px-6 py-6 sm:py-8 space-y-6">
-      {/* Top Bar Navigation */}
-      <div className="flex items-center justify-between">
+      {/* Top Bar Navigation & Export Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <button
           onClick={onBackToDashboard}
           id="btn-result-back"
-          className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-800 hover:bg-slate-100 bg-white border border-slate-300 px-3.5 py-2 rounded shadow-xs transition cursor-pointer"
+          className="self-start sm:self-auto flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-800 hover:bg-slate-100 bg-white border border-slate-300 px-3.5 py-2 rounded-lg shadow-xs transition cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Dashboard</span>
         </button>
 
-        {result.enableLeaderboard && (
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Download Excel Button */}
           <button
-            onClick={() => onViewLeaderboard(result.testId)}
-            id="btn-result-leaderboard"
-            className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-4 py-2 rounded transition shadow-xs cursor-pointer"
+            onClick={handleDownloadExcel}
+            disabled={downloadingExcel}
+            id="btn-download-excel"
+            title="Download full result analysis in Microsoft Excel (.xlsx) format"
+            className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 px-3.5 py-2 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-50"
           >
-            <Trophy className="w-4 h-4 text-amber-600" />
-            <span>Batch Leaderboard</span>
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            <span>{downloadingExcel ? "Exporting..." : "Download Excel (.xlsx)"}</span>
           </button>
-        )}
+
+          {/* Print / Save PDF Button */}
+          <button
+            onClick={handlePrintPDF}
+            id="btn-download-pdf"
+            title="Print or Save official scorecard as PDF"
+            className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-300 px-3.5 py-2 rounded-lg transition shadow-xs cursor-pointer"
+          >
+            <Printer className="w-4 h-4 text-blue-700" />
+            <span>Print / Save PDF</span>
+          </button>
+
+          {result.enableLeaderboard && (
+            <button
+              onClick={() => onViewLeaderboard(result.testId)}
+              id="btn-result-leaderboard"
+              className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-3.5 py-2 rounded-lg transition shadow-xs cursor-pointer"
+            >
+              <Trophy className="w-4 h-4 text-amber-600" />
+              <span>Batch Leaderboard</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Header Test Summary Card */}
@@ -403,6 +466,11 @@ export const ResultView: React.FC<ResultViewProps> = ({
         </div>
       </div>
 
+      {/* ==================================================== */}
+      {/* SUBJECT-WISE ACCURACY & PERFORMANCE BREAKDOWN */}
+      {/* ==================================================== */}
+      <SubjectWiseAccuracy result={result} stats={subjectBreakdown} />
+
       {/* Detailed Question Analysis Section */}
       <div className="space-y-4 pt-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-300 pb-3">
@@ -411,48 +479,70 @@ export const ResultView: React.FC<ResultViewProps> = ({
             <span>Question-by-Question Analysis</span>
           </h2>
 
-          {/* Filter Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            <button
-              onClick={() => setFilter("all")}
-              className={`px-3 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
-                filter === "all"
-                  ? "bg-slate-900 text-white border-slate-900"
-                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              All ({result.totalQuestions})
-            </button>
-            <button
-              onClick={() => setFilter("correct")}
-              className={`px-3 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
-                filter === "correct"
-                  ? "bg-emerald-600 text-white border-emerald-600"
-                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              Correct ({result.correct})
-            </button>
-            <button
-              onClick={() => setFilter("wrong")}
-              className={`px-3 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
-                filter === "wrong"
-                  ? "bg-red-600 text-white border-red-600"
-                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              Wrong ({result.wrong})
-            </button>
-            <button
-              onClick={() => setFilter("unattempted")}
-              className={`px-3 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
-                filter === "unattempted"
-                  ? "bg-slate-600 text-white border-slate-600"
-                  : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              Unattempted ({result.unattempted})
-            </button>
+          {/* Filter Controls: Subject filter + Status pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Subject Selector (if multiple subjects exist) */}
+            {availableSubjects.length > 1 && (
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] font-bold text-slate-500">Subject:</span>
+                <select
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-slate-800 outline-none cursor-pointer"
+                >
+                  <option value="all">All Subjects ({availableSubjects.length})</option>
+                  {availableSubjects.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Status Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+              <button
+                onClick={() => setFilter("all")}
+                className={`px-2.5 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                  filter === "all"
+                    ? "bg-slate-900 text-white border-slate-900"
+                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                }`}
+              >
+                All ({result.totalQuestions})
+              </button>
+              <button
+                onClick={() => setFilter("correct")}
+                className={`px-2.5 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                  filter === "correct"
+                    ? "bg-emerald-600 text-white border-emerald-600"
+                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                }`}
+              >
+                Correct ({result.correct})
+              </button>
+              <button
+                onClick={() => setFilter("wrong")}
+                className={`px-2.5 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                  filter === "wrong"
+                    ? "bg-red-600 text-white border-red-600"
+                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                }`}
+              >
+                Wrong ({result.wrong})
+              </button>
+              <button
+                onClick={() => setFilter("unattempted")}
+                className={`px-2.5 py-1 rounded text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                  filter === "unattempted"
+                    ? "bg-slate-600 text-white border-slate-600"
+                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                }`}
+              >
+                Left ({result.unattempted})
+              </button>
+            </div>
           </div>
         </div>
 
