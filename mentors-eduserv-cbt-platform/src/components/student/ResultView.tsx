@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Trophy,
   CheckCircle,
@@ -11,9 +11,16 @@ import {
   ChevronUp,
   Award,
   BookOpen,
+  Lock,
+  Hourglass,
+  RefreshCw,
+  ShieldCheck,
+  Calendar,
+  AlertCircle,
 } from "lucide-react";
 import { TestResult } from "../../types";
 import { Logo } from "../Logo";
+import { api } from "../../lib/api";
 
 interface ResultViewProps {
   result: TestResult;
@@ -22,12 +29,73 @@ interface ResultViewProps {
 }
 
 export const ResultView: React.FC<ResultViewProps> = ({
-  result,
+  result: initialResult,
   onBackToDashboard,
   onViewLeaderboard,
 }) => {
+  const [result, setResult] = useState<TestResult>(initialResult);
   const [filter, setFilter] = useState<"all" | "correct" | "wrong" | "unattempted">("all");
   const [expandedSolutions, setExpandedSolutions] = useState<Record<number, boolean>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  // Remaining seconds countdown for locked result
+  const [remainingSec, setRemainingSec] = useState<number>(() => {
+    if (initialResult.remainingReleaseSeconds !== undefined) {
+      return initialResult.remainingReleaseSeconds;
+    }
+    if (initialResult.resultReleaseTime) {
+      const diff = Math.ceil((new Date(initialResult.resultReleaseTime).getTime() - Date.now()) / 1000);
+      return Math.max(0, diff);
+    }
+    return 0;
+  });
+
+  // Sync state if initialResult prop changes
+  useEffect(() => {
+    setResult(initialResult);
+    if (initialResult.resultReleaseTime) {
+      const diff = Math.ceil((new Date(initialResult.resultReleaseTime).getTime() - Date.now()) / 1000);
+      setRemainingSec(Math.max(0, diff));
+    }
+  }, [initialResult]);
+
+  // Check / refresh result from server
+  const handleCheckUnlock = async () => {
+    try {
+      setRefreshing(true);
+      setRefreshError(null);
+      const updated = await api.getResultById(result.id);
+      setResult(updated);
+      if (updated.resultReleaseTime) {
+        const diff = Math.ceil((new Date(updated.resultReleaseTime).getTime() - Date.now()) / 1000);
+        setRemainingSec(Math.max(0, diff));
+      }
+    } catch (err: any) {
+      setRefreshError(err.message || "Failed to check result status");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // Timer countdown if result is locked
+  useEffect(() => {
+    if (!result.isLocked) return;
+
+    const timer = setInterval(() => {
+      setRemainingSec((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          // Auto check unlock when timer expires
+          handleCheckUnlock();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [result.isLocked, result.id]);
 
   const toggleSolution = (qNum: number) => {
     setExpandedSolutions((prev) => ({
@@ -42,7 +110,160 @@ export const ResultView: React.FC<ResultViewProps> = ({
     return `${mins}m ${remSecs}s`;
   };
 
-  const filteredQuestions = result.questionAnalysis.filter((q) => {
+  const formatCountdown = (totalSecs: number) => {
+    const hrs = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, "0")}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+    }
+    return `${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  };
+
+  // ==========================================
+  // VIEW: RESULT LOCKED (UNTIL TEST TIME ENDS)
+  // ==========================================
+  if (result.isLocked) {
+    const formattedReleaseTime = result.resultReleaseTime
+      ? new Date(result.resultReleaseTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+    const formattedReleaseDate = result.resultReleaseTime
+      ? new Date(result.resultReleaseTime).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })
+      : "";
+
+    return (
+      <div className="max-w-3xl mx-auto px-3 sm:px-6 py-8 sm:py-12 space-y-6">
+        {/* Top Navigation */}
+        <div className="flex items-center justify-between">
+          <button
+            onClick={onBackToDashboard}
+            id="btn-result-locked-back"
+            className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-800 hover:bg-slate-100 bg-white border border-slate-300 px-4 py-2 rounded-lg shadow-xs transition cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Dashboard</span>
+          </button>
+
+          <button
+            onClick={handleCheckUnlock}
+            disabled={refreshing}
+            id="btn-refresh-unlock-status"
+            className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-blue-700 hover:bg-blue-50 bg-white border border-blue-200 px-4 py-2 rounded-lg shadow-xs transition cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin text-blue-600" : ""}`} />
+            <span>{refreshing ? "Checking..." : "Refresh Status"}</span>
+          </button>
+        </div>
+
+        {/* Main Locked Card */}
+        <div className="bg-white border-2 border-slate-300 rounded-2xl p-6 sm:p-8 shadow-sm text-center space-y-6">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 bg-amber-50 border-2 border-amber-300 rounded-full flex items-center justify-center mx-auto text-amber-600 shadow-inner">
+            <Hourglass className="w-8 h-8 sm:w-10 sm:h-10 animate-pulse text-amber-600" />
+          </div>
+
+          <div className="space-y-2 max-w-lg mx-auto">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 font-black text-xs uppercase tracking-wider border border-amber-300">
+              <Lock className="w-3.5 h-3.5" />
+              <span>Result Pending Declaration</span>
+            </span>
+
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug">
+              {result.testTitle}
+            </h1>
+
+            <p className="text-sm text-slate-600 font-medium">
+              आपकी परीक्षा सफलतापूर्वक सबमिट हो चुकी है। परीक्षा की निष्पक्षता और सुरक्षा के लिए परिणाम (Score, Scorecard, Solution Key और Rank) टेस्ट का निर्धारित समय समाप्त होने के बाद ही जारी किए जाएंगे।
+            </p>
+          </div>
+
+          {/* Real-time Countdown Box */}
+          <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-xl p-5 sm:p-6 max-w-md mx-auto shadow-md space-y-3">
+            <div className="text-xs uppercase tracking-widest text-slate-400 font-bold flex items-center justify-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
+              <span>Result Declaration Countdown</span>
+            </div>
+
+            <div className="text-3xl sm:text-4xl font-mono font-black text-amber-400 tracking-wider">
+              {remainingSec > 0 ? formatCountdown(remainingSec) : "Unlocking Now..."}
+            </div>
+
+            {result.resultReleaseTime && (
+              <div className="text-xs text-slate-300 border-t border-slate-700 pt-2.5 flex items-center justify-center gap-2">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <span>Scheduled Release: <strong className="text-white font-bold">{formattedReleaseTime}, {formattedReleaseDate}</strong></span>
+              </div>
+            )}
+          </div>
+
+          {/* Submission Summary Details */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 max-w-md mx-auto text-left text-xs space-y-2.5 text-slate-700">
+            <div className="font-bold text-slate-900 border-b border-slate-200 pb-1.5 flex items-center justify-between">
+              <span>Your Submission Receipt</span>
+              <span className="text-emerald-700 flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" /> Submitted
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Student Name:</span>
+              <span className="font-bold text-slate-900">{result.studentName} ({result.studentCustomId})</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Batch:</span>
+              <span className="font-bold text-slate-900">{result.batchName}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Total Questions:</span>
+              <span className="font-bold text-slate-900">{result.totalQuestions}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Questions Attempted:</span>
+              <span className="font-bold text-emerald-700">{result.attempted} Answered</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Time Taken:</span>
+              <span className="font-bold text-slate-900">{formatTime(result.timeTakenSec)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Submitted At:</span>
+              <span className="font-medium text-slate-900">{new Date(result.submittedAt).toLocaleTimeString()}</span>
+            </div>
+          </div>
+
+          {refreshError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium max-w-md mx-auto flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{refreshError}</span>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+            <button
+              onClick={handleCheckUnlock}
+              disabled={refreshing}
+              className="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm rounded-lg shadow-xs transition flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+              <span>{remainingSec <= 0 ? "Unlock Scorecard Now" : "Check If Results Released"}</span>
+            </button>
+            <button
+              onClick={onBackToDashboard}
+              className="w-full sm:w-auto px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs sm:text-sm rounded-lg border border-slate-300 transition cursor-pointer"
+            >
+              Return to Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================
+  // VIEW: UNLOCKED FULL RESULT & SCORECARD
+  // ==========================================
+  const questionAnalysisList = result.questionAnalysis || [];
+
+  const filteredQuestions = questionAnalysisList.filter((q) => {
     if (filter === "correct") return q.isCorrect;
     if (filter === "wrong") return q.isAttempted && !q.isCorrect;
     if (filter === "unattempted") return !q.isAttempted;
