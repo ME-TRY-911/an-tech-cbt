@@ -55,6 +55,8 @@ export interface Test {
   questions: Question[];
   status: 'draft' | 'published' | 'archived';
   enableLeaderboard: boolean;
+  resultDeclarationMode?: 'after_duration' | 'immediate'; // default 'after_duration' (Release result only after test time ends)
+  resultsReleasedManually?: boolean;
   totalMarks: number;
   createdAt: string;
   publishedAt?: string;
@@ -69,6 +71,7 @@ export interface TestAttempt {
   startTime: string; // ISO string
   durationMinutes: number;
   endTime?: string;
+  resultReleaseTime?: string; // Scheduled release time (startTime + durationMinutes)
   status: 'in_progress' | 'completed';
   answers: Record<number, string>; // questionNumber -> 'A' | 'B' | 'C' | 'D' or numeric value string
   markedForReview: number[]; // questionNumbers
@@ -137,22 +140,27 @@ export interface TestResult {
   batchName: string;
   totalQuestions: number;
   attempted: number;
-  correct: number;
-  wrong: number;
+  correct?: number;
+  wrong?: number;
   unattempted: number;
-  positiveMarksPerQ: number;
-  negativeMarksPerQ: number;
+  positiveMarksPerQ?: number;
+  negativeMarksPerQ?: number;
   unattemptedMarksPerQ?: number; // Blank/unattempted marking per Q
-  maxMarks: number;
-  score: number;
-  percentage: number;
-  accuracy: number;
-  timeTakenSec: number;
+  maxMarks?: number;
+  score?: number;
+  percentage?: number;
+  accuracy?: number;
+  timeTakenSec?: number;
   submittedAt: string;
-  rankInBatch: number;
-  totalStudentsInBatch: number;
-  enableLeaderboard: boolean;
-  questionAnalysis: QuestionResultAnalysis[];
+  rankInBatch?: number;
+  totalStudentsInBatch?: number;
+  enableLeaderboard?: boolean;
+  questionAnalysis?: QuestionResultAnalysis[];
+  // Result release & locking attributes
+  isLocked?: boolean;
+  resultReleaseTime?: string;
+  remainingReleaseSeconds?: number;
+  message?: string;
 }
 
 export interface LeaderboardEntry {
