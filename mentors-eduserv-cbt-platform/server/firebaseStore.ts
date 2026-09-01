@@ -18,16 +18,16 @@ try {
 } catch (_) {}
 
 export const firebaseConfig = {
-  apiKey: "AIzaSyB-RkfzibcD26Sxlrnzdgy0UqtEicj4S5c",
-  authDomain: "gayaji-store.firebaseapp.com",
-  projectId: "gayaji-store",
-  storageBucket: "gayaji-store.firebasestorage.app",
-  messagingSenderId: "271763220021",
-  appId: "1:271763220021:web:51468a123f5ae19290737c",
-  databaseURL: "https://gayaji-store-default-rtdb.firebaseio.com",
+  apiKey: process.env.FIREBASE_API_KEY || "",
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN || "gayaji-store.firebaseapp.com",
+  projectId: process.env.FIREBASE_PROJECT_ID || "gayaji-store",
+  storageBucket: process.env.FIREBASE_STORAGE_BUCKET || "gayaji-store.firebasestorage.app",
+  messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || "271763220021",
+  appId: process.env.FIREBASE_APP_ID || "1:271763220021:web:51468a123f5ae19290737c",
+  databaseURL: process.env.FIREBASE_DATABASE_URL || "https://gayaji-store-default-rtdb.firebaseio.com",
 };
 
-const RTDB_BASE = "https://gayaji-store-default-rtdb.firebaseio.com";
+const RTDB_BASE = process.env.FIREBASE_DATABASE_URL || "https://gayaji-store-default-rtdb.firebaseio.com";
 
 let db: Firestore | null = null;
 let isInitialized = false;
@@ -37,6 +37,10 @@ let lastError: string | null = null;
 
 export function initFirebase() {
   if (isInitialized && db) return db;
+  if (!firebaseConfig.apiKey) {
+    // If no Firebase API key is set in environment, skip Firestore SDK initialization
+    return null;
+  }
   try {
     const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     try {
