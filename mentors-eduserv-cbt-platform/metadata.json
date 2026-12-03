@@ -1,6 +1,0 @@
-{
-  "name": "AN TECH CBT Examination Portal",
-  "description": "Production-ready online CBT test platform for AN TECH featuring AI question parsing, multi-subject analytics, Excel scorecard exports, and printable PDF reports.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
